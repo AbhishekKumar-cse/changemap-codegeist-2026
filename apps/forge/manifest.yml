@@ -63,10 +63,12 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:issue:jira
     - storage:app
 remotes:
   - key: changemap-ingest
-    baseUrl: https://ripe-lions-cover.loca.lt
+    baseUrl: https://neat-bat-21.loca.lt
     operations:
       - compute
       - storage

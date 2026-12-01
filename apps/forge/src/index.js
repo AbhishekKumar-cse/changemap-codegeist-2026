@@ -2,6 +2,7 @@ import api, { invokeRemote, route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import Resolver from '@forge/resolver';
 import { createCutoverService } from './cutover-service.js';
+import { createTeamworkGraphClient } from './teamwork-graph.js';
 
 const ResolverClass = Resolver.default ?? Resolver;
 const resolver = new ResolverClass();
@@ -39,6 +40,7 @@ async function fetchIssue(issueKey) {
     }));
 
   return {
+    id: issue.id,
     key: issue.key,
     projectKey: issue.fields.project?.key ?? '',
     summary: issue.fields.summary,
@@ -147,12 +149,17 @@ const inventoryClient = {
   },
 };
 
+const fetchGraphContext = createTeamworkGraphClient({
+  requestGraph: (query, variables) => api.asUser().requestGraph(query, variables),
+});
+
 const service = createCutoverService({
   storage: kvs,
   fetchIssue,
   fetchConfluencePage,
   createJiraReviewTask,
   inventoryClient,
+  fetchGraphContext,
 });
 
 resolver.define('getIssue', async ({ context }) => {

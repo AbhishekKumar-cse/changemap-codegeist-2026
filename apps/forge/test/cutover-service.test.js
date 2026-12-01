@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCutoverService, extractConfluencePageId } from '../src/cutover-service.js';
+import { createTeamworkGraphClient } from '../src/teamwork-graph.js';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -228,4 +229,35 @@ test('extracts Confluence page IDs from URLs and publishes validated inventory e
   assert.equal(res.lastEvent.status, 'queued');
   assert.equal(published.length, 1);
   assert.equal(published[0].disposition, 'consumed');
+});
+
+test('Teamwork Graph client enriches issue context and fails open when scopes are missing', async () => {
+  const okClient = createTeamworkGraphClient({
+    requestGraph: async () => ({
+      ok: true,
+      async json() {
+        return {
+          data: {
+            teamworkGraph: {
+              jiraWorkItem: {
+                id: 'ari:cloud:jira:c1:issue/10001',
+                assignedTo: { id: 'u1', name: 'Priya Sharma' },
+                belongsToProject: { id: 'p1', name: 'Platform Cutovers' },
+              },
+            },
+          },
+        };
+      },
+    }),
+  });
+  const okResult = await okClient({ cloudId: 'c1', issueId: '10001' });
+  assert.equal(okResult.available, true);
+  assert.equal(okResult.connections.length, 2);
+
+  const deniedClient = createTeamworkGraphClient({
+    requestGraph: async () => ({ ok: false, status: 403 }),
+  });
+  const deniedResult = await deniedClient({ cloudId: 'c1', issueId: '10001' });
+  assert.equal(deniedResult.available, false);
+  assert.match(deniedResult.reason, /scopes not granted/);
 });

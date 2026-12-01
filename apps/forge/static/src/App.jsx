@@ -579,6 +579,22 @@ export default function App() {
           )}
 
           <div className="divider" />
+          <h3>Connected context (Teamwork Graph)</h3>
+          {state.graph?.connections?.length > 0 ? (
+            <ul className="linked-list">
+              {state.graph.connections.map((item, idx) => (
+                <li key={`${item.kind}-${idx}`}>
+                  <strong>{item.kind}</strong>
+                  <span>{item.label}</span>
+                  <small>{item.source}</small>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="empty">{state.graph?.reason || 'No connected Teamwork Graph context available.'}</p>
+          )}
+
+          <div className="divider" />
           <h3>Linked Jira work</h3>
           {issue.linkedIssues.length === 0 ? (
             <p className="empty">No linked issues found. Connect relevant defects and review tasks in Jira.</p>

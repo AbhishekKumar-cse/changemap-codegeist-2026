@@ -56,6 +56,7 @@ export function createCutoverService({
   fetchConfluencePage = null,
   createJiraReviewTask = null,
   inventoryClient = null,
+  fetchGraphContext = null,
 }) {
   async function resolveDocuments(record) {
     const links = record?.documentLinks ?? [];
@@ -104,13 +105,19 @@ export function createCutoverService({
     }
   }
 
-  async function buildStateResponse(issue, record) {
+  async function buildStateResponse(issue, record, context = null) {
+    const graphPromise = fetchGraphContext && context?.cloudId && issue?.id
+      ? fetchGraphContext({ cloudId: context.cloudId, issueId: issue.id })
+      : Promise.resolve({ available: false, reason: 'Teamwork Graph not configured', connections: [] });
+
     if (!record) {
+      const graph = await graphPromise;
       return {
         issue,
         cutover: null,
         lots: [],
         documents: [],
+        graph,
         evaluation: {
           verdict: 'needs-information',
           findings: [],
@@ -121,9 +128,10 @@ export function createCutoverService({
       };
     }
 
-    const [documents, inventoryState] = await Promise.all([
+    const [documents, inventoryState, graph] = await Promise.all([
       resolveDocuments(record),
       resolveInventory(record),
+      graphPromise,
     ]);
 
     const evidence = buildEvidence({
@@ -139,6 +147,7 @@ export function createCutoverService({
       cutover: record,
       lots: inventoryState.lots,
       documents,
+      graph,
       evaluation,
       inventoryConnected: inventoryState.inventoryConnected,
       inventoryError: inventoryState.inventoryError,
@@ -150,7 +159,7 @@ export function createCutoverService({
     const issue = await fetchIssue(issueKey);
     const key = cutoverStorageKey(installationId, issueKey);
     const record = await storage.get(key);
-    return buildStateResponse(issue, record ?? null);
+    return buildStateResponse(issue, record ?? null, context);
   }
 
   async function saveCutover(context, payload) {
