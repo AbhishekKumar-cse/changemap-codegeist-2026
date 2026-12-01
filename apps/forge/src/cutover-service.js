@@ -5,7 +5,15 @@ import {
   fingerprintForRole,
   recordCutoverSignoff,
   updateCutoverRecord,
+  validateInventoryEvent,
 } from '@changemap/domain';
+
+export function extractConfluencePageId(idOrUrl) {
+  const raw = String(idOrUrl ?? '').trim();
+  if (/^\d+$/.test(raw)) return raw;
+  const match = /\/pages\/(\d+)(?:\/|$|\?)/.exec(raw);
+  return match ? match[1] : null;
+}
 
 function buildEvidence({ issue, record, lots, documents }) {
   return {
@@ -54,9 +62,10 @@ export function createCutoverService({
     if (!fetchConfluencePage || links.length === 0) return links;
     return Promise.all(
       links.map(async (doc) => {
-        if (!/^\d+$/.test(String(doc.id))) return doc;
+        const pageId = extractConfluencePageId(doc.id) ?? extractConfluencePageId(doc.url);
+        if (!pageId) return doc;
         try {
-          const page = await fetchConfluencePage(String(doc.id));
+          const page = await fetchConfluencePage(pageId);
           return {
             ...doc,
             title: page.title || doc.title,
@@ -207,6 +216,20 @@ export function createCutoverService({
     return { ...state, lastImport: result };
   }
 
+  async function publishInventoryEvent(context, payload) {
+    const { issueKey, installationId } = requireIdentity(context);
+    if (!inventoryClient?.publishEvent) {
+      throw new Error('Remote inventory event publishing is not configured');
+    }
+    const event = validateInventoryEvent(payload);
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    const queued = await inventoryClient.publishEvent(event);
+    const state = await buildStateResponse(issue, existing ?? null);
+    return { ...state, lastEvent: queued };
+  }
+
   async function createReviewTask(context, payload) {
     const { issueKey, installationId, actorAccountId } = requireIdentity(context);
     if (payload?.confirm !== true) {
@@ -274,6 +297,7 @@ export function createCutoverService({
     saveCutover,
     submitSignoff,
     importInventoryCsv,
+    publishInventoryEvent,
     createReviewTask,
   };
 }

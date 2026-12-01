@@ -34,6 +34,15 @@ export default function App() {
   const [form, setForm] = useState(() => toFormState(null));
   const [csvText, setCsvText] = useState('');
   const [showImport, setShowImport] = useState(false);
+  const [showEventForm, setShowEventForm] = useState(false);
+  const [eventForm, setEventForm] = useState({
+    lot: 'LOT-101',
+    revision: 'A',
+    site: 'Plant-1',
+    quantity: '0',
+    disposition: 'consumed',
+    version: '1',
+  });
   const [confirmRole, setConfirmRole] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -104,6 +113,46 @@ export default function App() {
       setCsvText('');
     } catch (reason) {
       setError(reason.message ?? 'CSV import failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRefresh() {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invoke('getCutoverState');
+      setState(next);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not refresh cutover state');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePublishEvent(event) {
+    event.preventDefault();
+    if (!cutover) return;
+    setBusy(true);
+    setError('');
+    try {
+      await invoke('publishInventoryEvent', {
+        eventId: `evt-${Date.now()}`,
+        part: cutover.change.part,
+        lot: eventForm.lot.trim(),
+        revision: eventForm.revision.trim(),
+        site: eventForm.site.trim(),
+        quantity: Number(eventForm.quantity),
+        disposition: eventForm.disposition,
+        version: Number(eventForm.version),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const refreshed = await invoke('getCutoverState');
+      setState(refreshed);
+      setShowEventForm(false);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not publish inventory event');
     } finally {
       setBusy(false);
     }
@@ -309,14 +358,27 @@ export default function App() {
               <div className="divider" />
               <div className="section-head">
                 <h3>Inventory projection ({lots.length} lots)</h3>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setShowImport((prev) => !prev)}
-                  disabled={busy}
-                >
-                  {showImport ? 'Close CSV import' : 'Import CSV'}
-                </button>
+                <div className="form-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => { setShowImport((prev) => !prev); setShowEventForm(false); }}
+                    disabled={busy}
+                  >
+                    {showImport ? 'Close CSV' : 'Import CSV'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => { setShowEventForm((prev) => !prev); setShowImport(false); }}
+                    disabled={busy}
+                  >
+                    {showEventForm ? 'Close event' : 'Publish event'}
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={handleRefresh} disabled={busy}>
+                    Refresh
+                  </button>
+                </div>
               </div>
               {showImport && (
                 <form className="cutover-form" onSubmit={handleImportCsv}>
@@ -333,6 +395,73 @@ export default function App() {
                   <div className="form-actions">
                     <button type="submit" className="btn-primary" disabled={busy}>
                       {busy ? 'Importing…' : 'Upload baseline'}
+                    </button>
+                  </div>
+                </form>
+              )}
+              {showEventForm && (
+                <form className="cutover-form" onSubmit={handlePublishEvent}>
+                  <div className="form-grid">
+                    <label>
+                      Lot
+                      <input
+                        required
+                        value={eventForm.lot}
+                        onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Revision
+                      <input
+                        required
+                        value={eventForm.revision}
+                        onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Site
+                      <input
+                        required
+                        value={eventForm.site}
+                        onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Quantity
+                      <input
+                        required
+                        type="number"
+                        min="0"
+                        value={eventForm.quantity}
+                        onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Disposition
+                      <select
+                        value={eventForm.disposition}
+                        onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}
+                      >
+                        <option value="available">available</option>
+                        <option value="quarantined">quarantined</option>
+                        <option value="consumed">consumed</option>
+                        <option value="scrapped">scrapped</option>
+                      </select>
+                    </label>
+                    <label>
+                      Version
+                      <input
+                        required
+                        type="number"
+                        min="1"
+                        value={eventForm.version}
+                        onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                  <div className="form-actions">
+                    <button type="submit" className="btn-primary" disabled={busy}>
+                      {busy ? 'Publishing…' : 'Queue Kafka event'}
                     </button>
                   </div>
                 </form>
@@ -375,7 +504,13 @@ export default function App() {
                     {documents.map((doc) => (
                       <li key={doc.id}>
                         <strong>{doc.id}</strong>
-                        <span>{doc.unavailable ? 'Unavailable to current user' : doc.title}</span>
+                        <span>
+                          {doc.unavailable
+                            ? 'Unavailable to current user'
+                            : doc.url
+                              ? <a href={doc.url} target="_blank" rel="noreferrer">{doc.title}</a>
+                              : doc.title}
+                        </span>
                         <small>{doc.unavailable ? 'No access' : `Rev ${doc.reviewedRevision || 'unreviewed'}`}</small>
                       </li>
                     ))}

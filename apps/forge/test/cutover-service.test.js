@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCutoverService } from '../src/cutover-service.js';
+import { createCutoverService, extractConfluencePageId } from '../src/cutover-service.js';
 
 function createMemoryStorage() {
   const map = new Map();
@@ -182,4 +182,50 @@ test('supports shared action lookup for Rovo and MCP using the same evaluation',
   const openReviews = state.evaluation.reviews.filter((r) => r.status !== 'valid');
   assert.equal(state.evaluation.verdict, 'blocked');
   assert.equal(openReviews.length, 3);
+});
+
+test('extracts Confluence page IDs from URLs and publishes validated inventory events', async () => {
+  assert.equal(extractConfluencePageId('987654'), '987654');
+  assert.equal(
+    extractConfluencePageId('https://one-atlas-eati.atlassian.net/wiki/spaces/ENG/pages/987654/Assembly+SOP'),
+    '987654',
+  );
+  assert.equal(extractConfluencePageId('doc-custom-1'), null);
+
+  const storage = createMemoryStorage();
+  const published = [];
+  const service = createCutoverService({
+    storage,
+    fetchIssue: async (key) => ({
+      key,
+      projectKey: 'CM',
+      summary: 'Sensor rev B cutover',
+      status: 'In Progress',
+      type: 'Task',
+      linkedIssues: [],
+    }),
+    inventoryClient: {
+      async listByPart() { return { part: 'SNS-400', lots: [] }; },
+      async importCsv() { return { imported: 0 }; },
+      async publishEvent(event) {
+        published.push(event);
+        return { eventId: event.eventId, status: 'queued' };
+      },
+    },
+  });
+
+  const res = await service.publishInventoryEvent(baseContext, {
+    eventId: 'evt-ui-1',
+    part: 'SNS-400',
+    lot: 'LOT-101',
+    revision: 'A',
+    site: 'Plant-1',
+    quantity: 0,
+    disposition: 'consumed',
+    version: 1,
+  });
+
+  assert.equal(res.lastEvent.status, 'queued');
+  assert.equal(published.length, 1);
+  assert.equal(published[0].disposition, 'consumed');
 });

@@ -130,6 +130,21 @@ const inventoryClient = {
     }
     return response.json();
   },
+  async publishEvent(event) {
+    const response = await invokeRemote('changemap-ingest', {
+      path: '/v1/inventory/events',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'bypass-tunnel-reminder': 'true',
+      },
+      body: JSON.stringify(event),
+    });
+    if (!response.ok) {
+      throw new Error(`Remote event publish failed (${response.status})`);
+    }
+    return response.json();
+  },
 };
 
 const service = createCutoverService({
@@ -149,6 +164,7 @@ resolver.define('getCutoverState', ({ context }) => service.loadCutoverState(con
 resolver.define('saveCutover', ({ context, payload }) => service.saveCutover(context, payload));
 resolver.define('recordSignoff', ({ context, payload }) => service.submitSignoff(context, payload));
 resolver.define('importInventoryCsv', ({ context, payload }) => service.importInventoryCsv(context, payload));
+resolver.define('publishInventoryEvent', ({ context, payload }) => service.publishInventoryEvent(context, payload));
 resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(context, payload));
 
 export const handler = resolver.getDefinitions();
