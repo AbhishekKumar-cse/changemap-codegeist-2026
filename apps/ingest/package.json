@@ -4,11 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "start": "node src/server.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@changemap/domain": "*",
     "fastify": "^5.0.0",
-    "jose": "^6.0.0"
+    "ioredis": "^6.1.0",
+    "jose": "^6.0.0",
+    "kafkajs": "^2.2.4",
+    "pg": "^8.23.1"
   }
 }
