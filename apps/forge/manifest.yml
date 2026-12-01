@@ -1,0 +1,20 @@
+modules:
+  jira:issuePanel:
+    - key: changemap-panel
+      resource: changemap-ui
+      resolver:
+        function: panel-resolver
+      title: ChangeMap
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  function:
+    - key: panel-resolver
+      handler: index.handler
+resources:
+  - key: changemap-ui
+    path: static/dist
+permissions:
+  scopes:
+    - read:jira-work
+app:
+  runtime:
+    name: nodejs24.x

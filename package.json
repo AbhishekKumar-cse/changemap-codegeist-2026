@@ -8,5 +8,8 @@
   ],
   "scripts": {
     "test": "node --test packages/domain/test/*.test.js"
+  },
+  "devDependencies": {
+    "@forge/cli": "^16.0.0"
   }
 }
