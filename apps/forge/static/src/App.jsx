@@ -1,5 +1,50 @@
 import React, { useEffect, useState } from 'react';
-import { invoke } from '@forge/bridge';
+
+const LOCAL_PREVIEW_STATE = {
+  issue: {
+    key: 'PLAT-1',
+    summary: 'Notifications & Sensor Rev B Cutover (Local UI Preview)',
+    status: 'In Progress',
+    type: 'Task',
+    linkedIssues: [{ key: 'PLAT-2', summary: 'Calibration drift on rev A', status: 'Open' }],
+  },
+  cutover: {
+    version: 1,
+    change: { part: 'SNS-400', fromRevision: 'A', toRevision: 'B', effectiveDate: '2026-12-20', sites: ['Plant-1'] },
+    documentLinks: [{ id: '1042', title: 'Assembly SOP', reviewedRevision: 'A' }],
+    reviewTasks: {},
+    history: [{ at: '2026-12-01T12:00:00Z', summary: 'Configured SNS-400 (A -> B)' }],
+  },
+  lots: [
+    { lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: 12, disposition: 'available', version: 0 },
+    { lot: 'LOT-102', revision: 'B', site: 'Plant-1', quantity: 50, disposition: 'available', version: 0 },
+  ],
+  documents: [{ id: '1042', title: 'Assembly SOP', reviewedRevision: 'A', url: 'https://one-atlas-eati.atlassian.net/wiki' }],
+  graph: { available: false, reason: 'Local Vite preview (open in Jira for live Teamwork Graph)' },
+  evaluation: {
+    verdict: 'blocked',
+    findings: [
+      { type: 'old-revision-stock', severity: 'blocker', role: 'production', message: '12 units of revision A remain at Plant-1' },
+      { type: 'open-work', severity: 'blocker', role: 'quality', message: 'PLAT-2 is unresolved' },
+      { type: 'document-review', severity: 'review', role: 'documentation', message: 'Assembly SOP needs review for revision B' },
+    ],
+    reviews: [
+      { role: 'production', status: 'needs-review', fingerprint: 'preview-prod' },
+      { role: 'quality', status: 'missing', fingerprint: 'preview-qual' },
+      { role: 'documentation', status: 'missing', fingerprint: 'preview-doc' },
+    ],
+  },
+  inventoryConnected: true,
+  inventoryError: '',
+};
+
+async function invokeBridge(fn, payload) {
+  if (import.meta.env.DEV && window.parent === window) {
+    return LOCAL_PREVIEW_STATE;
+  }
+  const { invoke } = await import('@forge/bridge');
+  return invoke(fn, payload);
+}
 
 const VERDICT_LABELS = {
   'needs-information': 'Needs information',
@@ -50,7 +95,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    invoke('getCutoverState')
+    invokeBridge('getCutoverState')
       .then((result) => {
         if (!active) return;
         setState(result);
@@ -68,7 +113,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invoke('saveCutover', {
+      const next = await invokeBridge('saveCutover', {
         part: form.part,
         fromRevision: form.fromRevision,
         toRevision: form.toRevision,
@@ -90,7 +135,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invoke('recordSignoff', {
+      const next = await invokeBridge('recordSignoff', {
         role: review.role,
         fingerprint: review.fingerprint,
       });
@@ -107,7 +152,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invoke('importInventoryCsv', { csv: csvText });
+      const next = await invokeBridge('importInventoryCsv', { csv: csvText });
       setState(next);
       setShowImport(false);
       setCsvText('');
@@ -122,7 +167,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invoke('getCutoverState');
+      const next = await invokeBridge('getCutoverState');
       setState(next);
     } catch (reason) {
       setError(reason.message ?? 'Could not refresh cutover state');
@@ -137,7 +182,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      await invoke('publishInventoryEvent', {
+      await invokeBridge('publishInventoryEvent', {
         eventId: `evt-${Date.now()}`,
         part: cutover.change.part,
         lot: eventForm.lot.trim(),
@@ -148,7 +193,7 @@ export default function App() {
         version: Number(eventForm.version),
       });
       await new Promise((resolve) => setTimeout(resolve, 600));
-      const refreshed = await invoke('getCutoverState');
+      const refreshed = await invokeBridge('getCutoverState');
       setState(refreshed);
       setShowEventForm(false);
     } catch (reason) {
@@ -162,7 +207,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invoke('createReviewTask', { role, confirm: true });
+      const next = await invokeBridge('createReviewTask', { role, confirm: true });
       setState(next);
       setConfirmRole('');
     } catch (reason) {
