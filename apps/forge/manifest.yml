@@ -18,3 +18,4 @@ permissions:
 app:
   runtime:
     name: nodejs24.x
+  id: ari:cloud:ecosystem::app/57c30b2b-deb0-4ca8-a093-295419f78556
