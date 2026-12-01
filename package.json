@@ -1,0 +1,12 @@
+{
+  "name": "changemap",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "node --test packages/domain/test/*.test.js"
+  }
+}

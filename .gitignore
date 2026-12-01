@@ -1,3 +1,12 @@
 # Local planning and AI handoff documents
 /project.md
 /context.md
+
+# Local dependencies, builds, and credentials
+node_modules/
+dist/
+build/
+.env
+.env.*
+!.env.example
+*.log
