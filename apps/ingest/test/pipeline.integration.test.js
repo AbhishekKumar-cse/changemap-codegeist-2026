@@ -116,6 +116,66 @@ test('real Postgres, Kafka, and Redis pipeline handles import, event projection,
     assert.equal(afterFlush.statusCode, 200);
     assert.equal(afterFlush.json().lots[0].disposition, 'quarantined');
     assert.equal(afterFlush.json().lots[0].version, 1);
+
+    // Second scenario: multi-site part VLV-210 with stale and gap event protection
+    const csv2 = [
+      'part,revision,lot,site,quantity,disposition',
+      'VLV-210,R1,LOT-21,Plant-1,8,available',
+      'VLV-210,R2,LOT-22,Plant-2,20,available',
+    ].join('\n');
+    const import2 = await app.inject({
+      method: 'POST',
+      url: '/v1/inventory/import',
+      headers: { authorization: 'Bearer inst-alpha' },
+      payload: { csv: csv2 },
+    });
+    assert.equal(import2.statusCode, 201);
+
+    const gapResult = await inventory.applyEvent('inst-alpha', {
+      eventId: `evt-gap-${Date.now()}`,
+      part: 'VLV-210',
+      lot: 'LOT-21',
+      revision: 'R1',
+      site: 'Plant-1',
+      quantity: 0,
+      disposition: 'consumed',
+      version: 3,
+    });
+    assert.equal(gapResult.status, 'gap');
+
+    const v1Result = await inventory.applyEvent('inst-alpha', {
+      eventId: `evt-v1-${Date.now()}`,
+      part: 'VLV-210',
+      lot: 'LOT-21',
+      revision: 'R1',
+      site: 'Plant-1',
+      quantity: 0,
+      disposition: 'consumed',
+      version: 1,
+    });
+    assert.equal(v1Result.status, 'applied');
+
+    const staleResult = await inventory.applyEvent('inst-alpha', {
+      eventId: `evt-stale-${Date.now()}`,
+      part: 'VLV-210',
+      lot: 'LOT-21',
+      revision: 'R1',
+      site: 'Plant-1',
+      quantity: 5,
+      disposition: 'available',
+      version: 1,
+    });
+    assert.equal(staleResult.status, 'stale');
+
+    const vlvLots = await app.inject({
+      method: 'GET',
+      url: '/v1/inventory?part=VLV-210',
+      headers: { authorization: 'Bearer inst-alpha' },
+    });
+    assert.equal(vlvLots.statusCode, 200);
+    assert.equal(vlvLots.json().lots[0].quantity, 0);
+    assert.equal(vlvLots.json().lots[0].disposition, 'consumed');
+    assert.equal(vlvLots.json().lots[0].version, 1);
   } finally {
     await app.close();
     await pipeline.stop();
