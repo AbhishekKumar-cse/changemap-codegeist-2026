@@ -34,7 +34,7 @@ function buildEvidence({ issue, record, lots, documents }) {
   };
 }
 
-function requireIdentity(context) {
+function requireIdentity(context, { requireActor = true } = {}) {
   const issueKey = context?.extension?.issue?.key;
   if (!issueKey) {
     throw new Error('Open ChangeMap from a Jira issue');
@@ -43,8 +43,8 @@ function requireIdentity(context) {
   if (!installationId) {
     throw new Error('Missing Forge installation context');
   }
-  const actorAccountId = context?.accountId;
-  if (!actorAccountId) {
+  const actorAccountId = context?.accountId ?? context?.principal?.accountId ?? '';
+  if (requireActor && !actorAccountId) {
     throw new Error('Missing Jira user context');
   }
   return { issueKey, installationId, actorAccountId };
@@ -155,7 +155,7 @@ export function createCutoverService({
   }
 
   async function loadCutoverState(context) {
-    const { issueKey, installationId } = requireIdentity(context);
+    const { issueKey, installationId } = requireIdentity(context, { requireActor: false });
     const issue = await fetchIssue(issueKey);
     const key = cutoverStorageKey(installationId, issueKey);
     const record = await storage.get(key);

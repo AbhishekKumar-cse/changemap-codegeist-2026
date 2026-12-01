@@ -176,6 +176,63 @@ test('real Postgres, Kafka, and Redis pipeline handles import, event projection,
     assert.equal(vlvLots.json().lots[0].quantity, 0);
     assert.equal(vlvLots.json().lots[0].disposition, 'consumed');
     assert.equal(vlvLots.json().lots[0].version, 1);
+
+    // Unauthorized FIT rejection on real app
+    const unauthRes = await app.inject({
+      method: 'GET',
+      url: '/v1/inventory?part=VLV-210',
+    });
+    assert.equal(unauthRes.statusCode, 401);
+
+    // Consumer restart recovery: stop consumer, publish event, start new consumer with same groupId
+    await pipeline.stop();
+    const pipelineRestarted = createKafkaPipeline({
+      kafka,
+      topic,
+      groupId,
+      onEvent: (installationId, event) => inventory.applyEvent(installationId, event),
+    });
+    await pipelineRestarted.start();
+    const appRestarted = createApp({ verifyFit, inventory, publisher: pipelineRestarted });
+    try {
+      const v2Event = {
+        eventId: `evt-restart-${Date.now()}`,
+        part: 'VLV-210',
+        lot: 'LOT-21',
+        revision: 'R1',
+        site: 'Plant-1',
+        quantity: 0,
+        disposition: 'scrapped',
+        version: 2,
+      };
+      const pubRes = await appRestarted.inject({
+        method: 'POST',
+        url: '/v1/inventory/events',
+        headers: { authorization: 'Bearer inst-alpha' },
+        payload: v2Event,
+      });
+      assert.equal(pubRes.statusCode, 202);
+
+      let restartedLot = null;
+      const restartDeadline = Date.now() + 15000;
+      while (Date.now() < restartDeadline) {
+        const check = await appRestarted.inject({
+          method: 'GET',
+          url: '/v1/inventory?part=VLV-210',
+          headers: { authorization: 'Bearer inst-alpha' },
+        });
+        restartedLot = check.json().lots.find((l) => l.lot === 'LOT-21');
+        if (restartedLot?.version === 2 && restartedLot?.disposition === 'scrapped') {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      assert.equal(restartedLot?.version, 2);
+      assert.equal(restartedLot?.disposition, 'scrapped');
+    } finally {
+      await appRestarted.close();
+      await pipelineRestarted.stop();
+    }
   } finally {
     await app.close();
     await pipeline.stop();
