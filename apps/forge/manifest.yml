@@ -15,6 +15,7 @@ resources:
 permissions:
   scopes:
     - read:jira-work
+    - storage:app
 app:
   runtime:
     name: nodejs24.x

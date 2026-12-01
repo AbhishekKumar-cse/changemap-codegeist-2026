@@ -8,8 +8,10 @@
     "dev": "vite --host 127.0.0.1"
   },
   "dependencies": {
+    "@changemap/domain": "^0.1.0",
     "@forge/api": "^5.0.0",
     "@forge/bridge": "^5.0.0",
+    "@forge/kvs": "^2.1.3",
     "@forge/resolver": "^1.0.0",
     "react": "^18.0.0",
     "react-dom": "^18.0.0"
