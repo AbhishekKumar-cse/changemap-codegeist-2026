@@ -25,6 +25,7 @@ test('returns needs-information when no cutover is configured yet', async () => 
     storage: createMemoryStorage(),
     fetchIssue: async (key) => ({
       key,
+      projectKey: 'CM',
       summary: 'Sensor rev B cutover',
       status: 'In Progress',
       type: 'Task',
@@ -38,17 +39,33 @@ test('returns needs-information when no cutover is configured yet', async () => 
   assert.equal(state.inventoryConnected, false);
 });
 
-test('persists cutover record, rejects stale sign-off fingerprint, and invalidates on change', async () => {
+test('persists cutover record, rejects stale sign-off fingerprint, and invalidates on remote inventory change', async () => {
   const storage = createMemoryStorage();
+  let lots = [
+    { part: 'SNS-400', lot: 'LOT-1', revision: 'B', site: 'Plant-1', quantity: 10, disposition: 'available', version: 1 },
+  ];
+
   const service = createCutoverService({
     storage,
     fetchIssue: async (key) => ({
       key,
+      projectKey: 'CM',
       summary: 'Sensor rev B cutover',
       status: 'In Progress',
       type: 'Task',
       linkedIssues: [{ key: 'BUG-9', summary: 'Calibration drift', status: 'Done', resolved: true }],
     }),
+    fetchConfluencePage: async () => {
+      throw new Error('You do not have access to this Confluence page');
+    },
+    inventoryClient: {
+      async listByPart() {
+        return { part: 'SNS-400', lots };
+      },
+      async importCsv() {
+        return { imported: 1 };
+      },
+    },
   });
 
   const saved = await service.saveCutover(baseContext, {
@@ -58,12 +75,12 @@ test('persists cutover record, rejects stale sign-off fingerprint, and invalidat
     effectiveDate: '2026-12-20',
     sites: ['Plant-1'],
     documentLinks: [
-      { id: 'doc-10', title: 'Assembly SOP', reviewedRevision: 'B' },
+      { id: '123456', title: 'Assembly SOP', reviewedRevision: 'B' },
     ],
   });
 
-  assert.equal(saved.cutover.version, 1);
-  assert.equal(saved.evaluation.verdict, 'review-in-progress');
+  assert.equal(saved.inventoryConnected, true);
+  assert.equal(saved.documents[0].unavailable, true);
 
   await assert.rejects(
     () => service.submitSignoff(baseContext, { role: 'production', fingerprint: 'stale-fp' }),
@@ -74,22 +91,55 @@ test('persists cutover record, rejects stale sign-off fingerprint, and invalidat
   const signed = await service.submitSignoff(baseContext, {
     role: 'production',
     fingerprint: prodReview.fingerprint,
-    note: 'Verified Plant-1 floor',
   });
-
   assert.equal(signed.evaluation.reviews.find((r) => r.role === 'production').status, 'valid');
 
-  const updated = await service.saveCutover(baseContext, {
+  lots = [
+    { part: 'SNS-400', lot: 'LOT-1', revision: 'A', site: 'Plant-1', quantity: 5, disposition: 'available', version: 2 },
+  ];
+  const afterEvent = await service.loadCutoverState(baseContext);
+  assert.equal(afterEvent.evaluation.verdict, 'blocked');
+  assert.equal(afterEvent.evaluation.reviews.find((r) => r.role === 'production').status, 'needs-review');
+});
+
+test('requires confirmation and avoids duplicate Jira review task creation', async () => {
+  const storage = createMemoryStorage();
+  let createdCount = 0;
+
+  const service = createCutoverService({
+    storage,
+    fetchIssue: async (key) => ({
+      key,
+      projectKey: 'CM',
+      summary: 'Sensor rev B cutover',
+      status: 'In Progress',
+      type: 'Task',
+      linkedIssues: [],
+    }),
+    createJiraReviewTask: async ({ role }) => {
+      createdCount += 1;
+      return { key: `CM-${100 + createdCount}`, url: `https://example.atlassian.net/browse/CM-${100 + createdCount}`, role };
+    },
+  });
+
+  await service.saveCutover(baseContext, {
     part: 'SNS-400',
     fromRevision: 'A',
     toRevision: 'B',
-    effectiveDate: '2026-12-28',
+    effectiveDate: '2026-12-20',
     sites: ['Plant-1'],
-    documentLinks: [
-      { id: 'doc-10', title: 'Assembly SOP', reviewedRevision: 'B' },
-    ],
+    documentLinks: [],
   });
 
-  assert.equal(updated.cutover.version, 2);
-  assert.equal(updated.evaluation.reviews.find((r) => r.role === 'production').status, 'needs-review');
+  await assert.rejects(
+    () => service.createReviewTask(baseContext, { role: 'quality', confirm: false }),
+    /confirmation is required/,
+  );
+
+  const first = await service.createReviewTask(baseContext, { role: 'quality', confirm: true });
+  const second = await service.createReviewTask(baseContext, { role: 'quality', confirm: true });
+
+  assert.equal(createdCount, 1);
+  assert.equal(first.cutover.reviewTasks.quality.key, 'CM-101');
+  assert.equal(second.cutover.reviewTasks.quality.key, 'CM-101');
 });

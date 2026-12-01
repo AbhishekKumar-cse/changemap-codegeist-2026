@@ -1,13 +1,21 @@
-import api, { route } from '@forge/api';
+import api, { invokeRemote, route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import Resolver from '@forge/resolver';
 import { createCutoverService } from './cutover-service.js';
 
 const resolver = new Resolver();
 
+function originFromUrl(rawUrl) {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return '';
+  }
+}
+
 async function fetchIssue(issueKey) {
   const response = await api.asUser().requestJira(
-    route`/rest/api/3/issue/${issueKey}?fields=summary,status,issuetype,issuelinks`,
+    route`/rest/api/3/issue/${issueKey}?fields=summary,status,issuetype,issuelinks,project`,
   );
   if (!response.ok) {
     throw new Error(response.status === 403 || response.status === 404
@@ -16,12 +24,7 @@ async function fetchIssue(issueKey) {
   }
 
   const issue = await response.json();
-  let siteOrigin = '';
-  try {
-    siteOrigin = new URL(issue.self).origin;
-  } catch {
-    siteOrigin = '';
-  }
+  const siteOrigin = originFromUrl(issue.self);
 
   const linkedIssues = (issue.fields.issuelinks ?? [])
     .map((link) => link.outwardIssue ?? link.inwardIssue)
@@ -36,14 +39,101 @@ async function fetchIssue(issueKey) {
 
   return {
     key: issue.key,
+    projectKey: issue.fields.project?.key ?? '',
     summary: issue.fields.summary,
     status: issue.fields.status?.name ?? 'Unknown',
     type: issue.fields.issuetype?.name ?? 'Issue',
+    siteOrigin,
     linkedIssues,
   };
 }
 
-const service = createCutoverService({ storage: kvs, fetchIssue });
+async function fetchConfluencePage(pageId) {
+  const response = await api.asUser().requestConfluence(
+    route`/wiki/api/v2/pages/${pageId}`,
+  );
+  if (!response.ok) {
+    throw new Error(response.status === 403 || response.status === 404
+      ? 'You do not have access to this Confluence page'
+      : `Confluence could not load page ${pageId} (${response.status})`);
+  }
+  const page = await response.json();
+  return {
+    id: String(page.id ?? pageId),
+    title: page.title ?? `Page ${pageId}`,
+    updatedAt: page.version?.createdAt ?? '',
+    url: page._links?.base && page._links?.webui ? `${page._links.base}${page._links.webui}` : undefined,
+  };
+}
+
+async function createJiraReviewTask({ parentIssue, cutover, role }) {
+  if (!parentIssue.projectKey) {
+    throw new Error('Parent issue project key is unavailable');
+  }
+  const createRes = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fields: {
+        project: { key: parentIssue.projectKey },
+        issuetype: { name: 'Task' },
+        summary: `[ChangeMap ${role}] Review ${cutover.change.part} (${cutover.change.fromRevision} -> ${cutover.change.toRevision})`,
+      },
+    }),
+  });
+  if (!createRes.ok) {
+    throw new Error(`Could not create Jira review task (${createRes.status})`);
+  }
+  const created = await createRes.json();
+
+  await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      type: { name: 'Relates' },
+      inwardIssue: { key: created.key },
+      outwardIssue: { key: parentIssue.key },
+    }),
+  });
+
+  return {
+    key: created.key,
+    url: parentIssue.siteOrigin ? `${parentIssue.siteOrigin}/browse/${created.key}` : undefined,
+  };
+}
+
+const inventoryClient = {
+  async listByPart(part) {
+    const response = await invokeRemote('changemap-ingest', {
+      path: `/v1/inventory?part=${encodeURIComponent(part)}`,
+      method: 'GET',
+    });
+    if (!response.ok) {
+      throw new Error(`Remote inventory returned ${response.status}`);
+    }
+    return response.json();
+  },
+  async importCsv(csv) {
+    const response = await invokeRemote('changemap-ingest', {
+      path: '/v1/inventory/import',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csv }),
+    });
+    if (!response.ok) {
+      throw new Error(`Remote CSV import failed (${response.status})`);
+    }
+    return response.json();
+  },
+};
+
+const service = createCutoverService({
+  storage: kvs,
+  fetchIssue,
+  fetchConfluencePage,
+  createJiraReviewTask,
+  inventoryClient,
+});
 
 resolver.define('getIssue', async ({ context }) => {
   const state = await service.loadCutoverState(context);
@@ -53,5 +143,7 @@ resolver.define('getIssue', async ({ context }) => {
 resolver.define('getCutoverState', ({ context }) => service.loadCutoverState(context));
 resolver.define('saveCutover', ({ context, payload }) => service.saveCutover(context, payload));
 resolver.define('recordSignoff', ({ context, payload }) => service.submitSignoff(context, payload));
+resolver.define('importInventoryCsv', ({ context, payload }) => service.importInventoryCsv(context, payload));
+resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(context, payload));
 
 export const handler = resolver.getDefinitions();

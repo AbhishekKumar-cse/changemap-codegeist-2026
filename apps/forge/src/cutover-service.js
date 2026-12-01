@@ -7,20 +7,21 @@ import {
   updateCutoverRecord,
 } from '@changemap/domain';
 
-function buildEvidence(issue, record) {
+function buildEvidence({ issue, record, lots, documents }) {
   return {
-    lots: [],
+    lots: Array.isArray(lots) ? lots : [],
     issues: (issue.linkedIssues ?? []).map((linked) => ({
       key: linked.key,
       resolved: Boolean(linked.resolved),
       url: linked.url,
     })),
-    documents: (record?.documentLinks ?? []).map((doc) => ({
+    documents: (documents ?? record?.documentLinks ?? []).map((doc) => ({
       id: doc.id,
       title: doc.title,
       url: doc.url,
       reviewedRevision: doc.reviewedRevision ?? '',
       updatedAt: doc.updatedAt ?? '',
+      ...(doc.unavailable ? { unavailable: true } : {}),
     })),
   };
 }
@@ -41,30 +42,100 @@ function requireIdentity(context) {
   return { issueKey, installationId, actorAccountId };
 }
 
-function buildStateResponse(issue, record) {
-  if (!record) {
+export function createCutoverService({
+  storage,
+  fetchIssue,
+  fetchConfluencePage = null,
+  createJiraReviewTask = null,
+  inventoryClient = null,
+}) {
+  async function resolveDocuments(record) {
+    const links = record?.documentLinks ?? [];
+    if (!fetchConfluencePage || links.length === 0) return links;
+    return Promise.all(
+      links.map(async (doc) => {
+        if (!/^\d+$/.test(String(doc.id))) return doc;
+        try {
+          const page = await fetchConfluencePage(String(doc.id));
+          return {
+            ...doc,
+            title: page.title || doc.title,
+            url: page.url || doc.url,
+            updatedAt: page.updatedAt || doc.updatedAt,
+            unavailable: false,
+          };
+        } catch (error) {
+          return {
+            ...doc,
+            unavailable: true,
+            unavailableReason: error.message || 'Unavailable to current user',
+          };
+        }
+      }),
+    );
+  }
+
+  async function resolveInventory(record) {
+    if (!record || !inventoryClient) {
+      return { lots: [], inventoryConnected: false, inventoryError: '' };
+    }
+    try {
+      const response = await inventoryClient.listByPart(record.change.part);
+      return {
+        lots: Array.isArray(response?.lots) ? response.lots : [],
+        inventoryConnected: true,
+        inventoryError: '',
+      };
+    } catch (error) {
+      return {
+        lots: [],
+        inventoryConnected: false,
+        inventoryError: error.message || 'Remote inventory service unavailable',
+      };
+    }
+  }
+
+  async function buildStateResponse(issue, record) {
+    if (!record) {
+      return {
+        issue,
+        cutover: null,
+        lots: [],
+        documents: [],
+        evaluation: {
+          verdict: 'needs-information',
+          findings: [],
+          reviews: [],
+        },
+        inventoryConnected: false,
+        inventoryError: '',
+      };
+    }
+
+    const [documents, inventoryState] = await Promise.all([
+      resolveDocuments(record),
+      resolveInventory(record),
+    ]);
+
+    const evidence = buildEvidence({
+      issue,
+      record,
+      lots: inventoryState.lots,
+      documents,
+    });
+    const evaluation = evaluateCutover(record.change, evidence, record.signoffs);
+
     return {
       issue,
-      cutover: null,
-      evaluation: {
-        verdict: 'needs-information',
-        findings: [],
-        reviews: [],
-      },
-      inventoryConnected: false,
+      cutover: record,
+      lots: inventoryState.lots,
+      documents,
+      evaluation,
+      inventoryConnected: inventoryState.inventoryConnected,
+      inventoryError: inventoryState.inventoryError,
     };
   }
-  const evidence = buildEvidence(issue, record);
-  const evaluation = evaluateCutover(record.change, evidence, record.signoffs);
-  return {
-    issue,
-    cutover: record,
-    evaluation,
-    inventoryConnected: false,
-  };
-}
 
-export function createCutoverService({ storage, fetchIssue }) {
   async function loadCutoverState(context) {
     const { issueKey, installationId } = requireIdentity(context);
     const issue = await fetchIssue(issueKey);
@@ -94,7 +165,16 @@ export function createCutoverService({ storage, fetchIssue }) {
       throw new Error('Configure the cutover record before recording sign-offs');
     }
     const role = payload?.role;
-    const evidence = buildEvidence(issue, existing);
+    const [documents, inventoryState] = await Promise.all([
+      resolveDocuments(existing),
+      resolveInventory(existing),
+    ]);
+    const evidence = buildEvidence({
+      issue,
+      record: existing,
+      lots: inventoryState.lots,
+      documents,
+    });
     const expectedFingerprint = fingerprintForRole(existing.change, evidence, role);
     if (payload?.fingerprint !== expectedFingerprint) {
       throw new Error('Evidence changed since you loaded this panel; refresh and review before signing off');
@@ -110,9 +190,90 @@ export function createCutoverService({ storage, fetchIssue }) {
     return buildStateResponse(issue, updated);
   }
 
+  async function importInventoryCsv(context, payload) {
+    const { issueKey, installationId } = requireIdentity(context);
+    if (!inventoryClient) {
+      throw new Error('Remote inventory client is not configured');
+    }
+    const csv = payload?.csv;
+    if (typeof csv !== 'string' || !csv.trim()) {
+      throw new Error('CSV text is required');
+    }
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    const result = await inventoryClient.importCsv(csv);
+    const state = await buildStateResponse(issue, existing ?? null);
+    return { ...state, lastImport: result };
+  }
+
+  async function createReviewTask(context, payload) {
+    const { issueKey, installationId, actorAccountId } = requireIdentity(context);
+    if (payload?.confirm !== true) {
+      throw new Error('Explicit user confirmation is required to create a review task');
+    }
+    const role = payload?.role;
+    if (!['production', 'quality', 'documentation'].includes(role)) {
+      throw new Error(`Unknown reviewer role ${role}`);
+    }
+    if (!createJiraReviewTask) {
+      throw new Error('Jira task creation is not configured');
+    }
+
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    if (!existing) {
+      throw new Error('Configure the cutover record before creating review tasks');
+    }
+
+    const existingTasks = existing.reviewTasks ?? {};
+    if (existingTasks[role]?.key) {
+      return buildStateResponse(issue, existing);
+    }
+
+    const createdTask = await createJiraReviewTask({
+      parentIssue: issue,
+      cutover: existing,
+      role,
+    });
+
+    const now = new Date().toISOString();
+    const updated = {
+      ...existing,
+      updatedAt: now,
+      updatedBy: actorAccountId,
+      reviewTasks: {
+        ...existingTasks,
+        [role]: {
+          key: createdTask.key,
+          url: createdTask.url,
+          createdAt: now,
+          actorAccountId,
+        },
+      },
+      history: [
+        ...(Array.isArray(existing.history) ? existing.history : []),
+        {
+          type: 'review-task-created',
+          role,
+          taskKey: createdTask.key,
+          at: now,
+          actorAccountId,
+          summary: `Created ${role} review task ${createdTask.key}`,
+        },
+      ],
+    };
+
+    await storage.set(key, updated);
+    return buildStateResponse(issue, updated);
+  }
+
   return {
     loadCutoverState,
     saveCutover,
     submitSignoff,
+    importInventoryCsv,
+    createReviewTask,
   };
 }

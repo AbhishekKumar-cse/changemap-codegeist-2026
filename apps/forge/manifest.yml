@@ -15,7 +15,17 @@ resources:
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
+    - read:page:confluence
     - storage:app
+remotes:
+  - key: changemap-ingest
+    baseUrl: https://changemap-ingest.example.com
+    operations:
+      - compute
+      - storage
+    storage:
+      inScopeEUD: false
 app:
   runtime:
     name: nodejs24.x

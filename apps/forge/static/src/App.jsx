@@ -32,6 +32,9 @@ function toFormState(cutover) {
 export default function App() {
   const [state, setState] = useState(null);
   const [form, setForm] = useState(() => toFormState(null));
+  const [csvText, setCsvText] = useState('');
+  const [showImport, setShowImport] = useState(false);
+  const [confirmRole, setConfirmRole] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -90,6 +93,36 @@ export default function App() {
     }
   }
 
+  async function handleImportCsv(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invoke('importInventoryCsv', { csv: csvText });
+      setState(next);
+      setShowImport(false);
+      setCsvText('');
+    } catch (reason) {
+      setError(reason.message ?? 'CSV import failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateTask(role) {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invoke('createReviewTask', { role, confirm: true });
+      setState(next);
+      setConfirmRole('');
+    } catch (reason) {
+      setError(reason.message ?? 'Could not create review task');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function addDocumentRow() {
     setForm((prev) => ({
       ...prev,
@@ -114,6 +147,8 @@ export default function App() {
   const issue = state?.issue;
   const cutover = state?.cutover;
   const evaluation = state?.evaluation;
+  const lots = state?.lots ?? [];
+  const documents = state?.documents ?? [];
 
   return (
     <main className="panel">
@@ -160,7 +195,7 @@ export default function App() {
               </dl>
               {!state.inventoryConnected && (
                 <p className="muted-note">
-                  Remote inventory stream is not connected yet; findings below reflect Jira work and linked documents.
+                  Remote inventory stream unavailable{state.inventoryError ? `: ${state.inventoryError}` : ''}.
                 </p>
               )}
             </>
@@ -221,7 +256,7 @@ export default function App() {
 
                 <div className="doc-links-section">
                   <div className="section-head">
-                    <span>Linked instructions / test docs</span>
+                    <span>Linked Confluence / test docs</span>
                     <button type="button" className="btn-secondary" onClick={addDocumentRow}>
                       + Add document
                     </button>
@@ -229,7 +264,7 @@ export default function App() {
                   {form.documentLinks.map((doc, index) => (
                     <div className="doc-row" key={index}>
                       <input
-                        placeholder="Doc ID"
+                        placeholder="Page / Doc ID"
                         value={doc.id}
                         onChange={(e) => updateDocumentRow(index, 'id', e.target.value)}
                       />
@@ -272,6 +307,51 @@ export default function App() {
           {cutover && (
             <>
               <div className="divider" />
+              <div className="section-head">
+                <h3>Inventory projection ({lots.length} lots)</h3>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setShowImport((prev) => !prev)}
+                  disabled={busy}
+                >
+                  {showImport ? 'Close CSV import' : 'Import CSV'}
+                </button>
+              </div>
+              {showImport && (
+                <form className="cutover-form" onSubmit={handleImportCsv}>
+                  <label>
+                    Inventory CSV (part,revision,lot,site,quantity,disposition)
+                    <textarea
+                      rows={4}
+                      required
+                      value={csvText}
+                      onChange={(e) => setCsvText(e.target.value)}
+                      placeholder="part,revision,lot,site,quantity,disposition&#10;SNS-400,A,LOT-1,Plant-1,12,available"
+                    />
+                  </label>
+                  <div className="form-actions">
+                    <button type="submit" className="btn-primary" disabled={busy}>
+                      {busy ? 'Importing…' : 'Upload baseline'}
+                    </button>
+                  </div>
+                </form>
+              )}
+              {lots.length === 0 ? (
+                <p className="empty">No inventory lots recorded for {cutover.change.part}.</p>
+              ) : (
+                <ul className="linked-list">
+                  {lots.map((lot) => (
+                    <li key={lot.lot}>
+                      <strong>{lot.lot}</strong>
+                      <span>Rev {lot.revision} · {lot.site} · Qty {lot.quantity}</span>
+                      <small>{lot.disposition} (v{lot.version})</small>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="divider" />
               <h3>Findings ({evaluation.findings.length})</h3>
               {evaluation.findings.length === 0 ? (
                 <p className="empty">No blockers or document review findings detected.</p>
@@ -287,25 +367,78 @@ export default function App() {
                 </ul>
               )}
 
+              {documents.length > 0 && (
+                <>
+                  <div className="divider" />
+                  <h3>Linked documents</h3>
+                  <ul className="linked-list">
+                    {documents.map((doc) => (
+                      <li key={doc.id}>
+                        <strong>{doc.id}</strong>
+                        <span>{doc.unavailable ? 'Unavailable to current user' : doc.title}</span>
+                        <small>{doc.unavailable ? 'No access' : `Rev ${doc.reviewedRevision || 'unreviewed'}`}</small>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
               <div className="divider" />
-              <h3>Reviewer sign-offs</h3>
+              <h3>Reviewer sign-offs & tasks</h3>
               <ul className="review-list">
-                {evaluation.reviews.map((review) => (
-                  <li key={review.role}>
-                    <div>
-                      <strong>{review.role}</strong>
-                      <span className={`review-status review-${review.status}`}>{review.status}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={busy || review.status === 'valid'}
-                      onClick={() => handleSignoff(review)}
-                    >
-                      {review.status === 'valid' ? 'Signed' : 'Sign off'}
-                    </button>
-                  </li>
-                ))}
+                {evaluation.reviews.map((review) => {
+                  const existingTask = cutover.reviewTasks?.[review.role];
+                  return (
+                    <li key={review.role}>
+                      <div>
+                        <strong>{review.role}</strong>
+                        <span className={`review-status review-${review.status}`}>{review.status}</span>
+                        {existingTask && <small className="muted-note"> · Task {existingTask.key}</small>}
+                      </div>
+                      <div className="form-actions">
+                        {!existingTask && (
+                          confirmRole === review.role ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                disabled={busy}
+                                onClick={() => handleCreateTask(review.role)}
+                              >
+                                Confirm task
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={busy}
+                                onClick={() => setConfirmRole('')}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              disabled={busy}
+                              onClick={() => setConfirmRole(review.role)}
+                            >
+                              Create task
+                            </button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={busy || review.status === 'valid'}
+                          onClick={() => handleSignoff(review)}
+                        >
+                          {review.status === 'valid' ? 'Signed' : 'Sign off'}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
