@@ -171,7 +171,7 @@ export function createCutoverService({
       ? updateCutoverRecord(existing, { input: payload, actorAccountId })
       : createCutoverRecord({ installationId, issueKey, input: payload, actorAccountId });
     await storage.set(key, nextRecord);
-    return buildStateResponse(issue, nextRecord);
+    return buildStateResponse(issue, nextRecord, context);
   }
 
   async function submitSignoff(context, payload) {
@@ -205,7 +205,7 @@ export function createCutoverService({
       note: payload?.note ?? '',
     });
     await storage.set(key, updated);
-    return buildStateResponse(issue, updated);
+    return buildStateResponse(issue, updated, context);
   }
 
   async function importInventoryCsv(context, payload) {
@@ -221,7 +221,7 @@ export function createCutoverService({
     const key = cutoverStorageKey(installationId, issueKey);
     const existing = await storage.get(key);
     const result = await inventoryClient.importCsv(csv);
-    const state = await buildStateResponse(issue, existing ?? null);
+    const state = await buildStateResponse(issue, existing ?? null, context);
     return { ...state, lastImport: result };
   }
 
@@ -235,7 +235,7 @@ export function createCutoverService({
     const key = cutoverStorageKey(installationId, issueKey);
     const existing = await storage.get(key);
     const queued = await inventoryClient.publishEvent(event);
-    const state = await buildStateResponse(issue, existing ?? null);
+    const state = await buildStateResponse(issue, existing ?? null, context);
     return { ...state, lastEvent: queued };
   }
 
@@ -298,7 +298,7 @@ export function createCutoverService({
     };
 
     await storage.set(key, updated);
-    return buildStateResponse(issue, updated);
+    return buildStateResponse(issue, updated, context);
   }
 
   return {

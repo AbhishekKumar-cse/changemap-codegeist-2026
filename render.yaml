@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: changemap-ingest
+    runtime: docker
+    dockerfilePath: ./apps/ingest/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: FORGE_APP_ID
+        value: ari:cloud:ecosystem::app/57c30b2b-deb0-4ca8-a093-295419f78556
+      - key: DATABASE_URL
+        sync: false
+      - key: KAFKA_BROKERS
+        sync: false
+      - key: KAFKA_TOPIC
+        value: changemap.inventory.events
+      - key: KAFKA_GROUP_ID
+        value: changemap-ingest-consumer
+      - key: REDIS_URL
+        sync: false
+      - key: INVENTORY_CACHE_TTL_SECONDS
+        value: "30"
