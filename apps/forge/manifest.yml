@@ -6,9 +6,55 @@ modules:
         function: panel-resolver
       title: ChangeMap
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: changemap-cutover-agent
+      name: ChangeMap Cutover Reviewer
+      description: Explains revision cutover findings, inventory blockers, and open sign-offs.
+      prompt: >
+        You are the ChangeMap Cutover Reviewer for manufacturing revision cutovers.
+        Always call get-change-impact or list-open-reviews with the Jira issue key before answering.
+        Cite exact lot IDs, Jira issue keys, and Confluence document titles from the tool output.
+        If remote inventory or a Confluence page is unavailable, state that honestly.
+        Never claim a ready-for-human-approval verdict is automatic manufacturing release authorization.
+      actions:
+        - get-change-impact
+        - list-open-reviews
+  rovo:mcp:
+    - key: changemap-mcp
+      name: ChangeMap MCP Tools
+      tools:
+        - get-change-impact
+        - list-open-reviews
+  action:
+    - key: get-change-impact
+      name: Get Change Impact
+      function: get-change-impact-fn
+      actionVerb: GET
+      description: Returns the cutover specification, inventory lots, findings, and verdict for a Jira issue.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key (e.g., PLAT-1).
+    - key: list-open-reviews
+      name: List Open Reviews
+      function: list-open-reviews-fn
+      actionVerb: GET
+      description: Lists reviewer roles that are missing or need re-review for a Jira cutover issue.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key (e.g., PLAT-1).
   function:
     - key: panel-resolver
       handler: index.handler
+    - key: get-change-impact-fn
+      handler: index.getChangeImpact
+    - key: list-open-reviews-fn
+      handler: index.listOpenReviews
 resources:
   - key: changemap-ui
     path: static/dist
@@ -20,7 +66,7 @@ permissions:
     - storage:app
 remotes:
   - key: changemap-ingest
-    baseUrl: https://changemap-ingest.example.com
+    baseUrl: https://ripe-lions-cover.loca.lt
     operations:
       - compute
       - storage
@@ -30,3 +76,10 @@ app:
   runtime:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/57c30b2b-deb0-4ca8-a093-295419f78556
+  rovo:
+    tag: chgmap
+    description: Revision cutover control across inventory, Jira, Confluence, and sign-offs.
+    keywords:
+      - cutover
+      - inventory
+      - revision

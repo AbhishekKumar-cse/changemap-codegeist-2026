@@ -143,3 +143,43 @@ test('requires confirmation and avoids duplicate Jira review task creation', asy
   assert.equal(first.cutover.reviewTasks.quality.key, 'CM-101');
   assert.equal(second.cutover.reviewTasks.quality.key, 'CM-101');
 });
+
+test('supports shared action lookup for Rovo and MCP using the same evaluation', async () => {
+  const storage = createMemoryStorage();
+  const service = createCutoverService({
+    storage,
+    fetchIssue: async (key) => ({
+      key,
+      projectKey: 'CM',
+      summary: 'Sensor rev B cutover',
+      status: 'In Progress',
+      type: 'Task',
+      linkedIssues: [],
+    }),
+    inventoryClient: {
+      async listByPart() {
+        return {
+          part: 'SNS-400',
+          lots: [{ part: 'SNS-400', lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: 12, disposition: 'available', version: 0 }],
+        };
+      },
+      async importCsv() {
+        return { imported: 1 };
+      },
+    },
+  });
+
+  await service.saveCutover(baseContext, {
+    part: 'SNS-400',
+    fromRevision: 'A',
+    toRevision: 'B',
+    effectiveDate: '2026-12-20',
+    sites: ['Plant-1'],
+    documentLinks: [],
+  });
+
+  const state = await service.loadCutoverState(baseContext);
+  const openReviews = state.evaluation.reviews.filter((r) => r.status !== 'valid');
+  assert.equal(state.evaluation.verdict, 'blocked');
+  assert.equal(openReviews.length, 3);
+});
