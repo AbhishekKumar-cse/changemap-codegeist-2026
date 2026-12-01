@@ -108,6 +108,7 @@ const inventoryClient = {
     const response = await invokeRemote('changemap-ingest', {
       path: `/v1/inventory?part=${encodeURIComponent(part)}`,
       method: 'GET',
+      headers: { 'bypass-tunnel-reminder': 'true' },
     });
     if (!response.ok) {
       throw new Error(`Remote inventory returned ${response.status}`);
@@ -118,7 +119,10 @@ const inventoryClient = {
     const response = await invokeRemote('changemap-ingest', {
       path: '/v1/inventory/import',
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'bypass-tunnel-reminder': 'true',
+      },
       body: JSON.stringify({ csv }),
     });
     if (!response.ok) {
