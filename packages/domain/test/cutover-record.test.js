@@ -38,8 +38,9 @@ test('validates cutover input and normalizes sites and document links', () => {
 });
 
 test('creates, updates, and signs off a cutover record while preserving invalidation', () => {
-  const key = cutoverStorageKey('inst-1', 'CM-12');
-  assert.equal(key, 'cutover:inst-1:CM-12');
+  const key = cutoverStorageKey('ari:cloud:ecosystem::installation/inst-1', 'CM-12');
+  assert.equal(key, 'cutover:ari_cloud_ecosystem__installation_inst-1:CM-12');
+  assert.match(key, /^(?!\s+$)[a-zA-Z0-9:._\s-#]+$/);
 
   const created = createCutoverRecord({
     installationId: 'inst-1',

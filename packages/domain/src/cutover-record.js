@@ -91,9 +91,13 @@ export function validateCutoverInput(input) {
   };
 }
 
+function sanitizeKeySegment(value) {
+  return value.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
 export function cutoverStorageKey(installationId, issueKey) {
-  const safeInstallation = requireText(installationId, 'installationId');
-  const safeIssue = requireText(issueKey, 'issueKey');
+  const safeInstallation = sanitizeKeySegment(requireText(installationId, 'installationId'));
+  const safeIssue = sanitizeKeySegment(requireText(issueKey, 'issueKey'));
   return `cutover:${safeInstallation}:${safeIssue}`;
 }
 

@@ -3,7 +3,8 @@ import { kvs } from '@forge/kvs';
 import Resolver from '@forge/resolver';
 import { createCutoverService } from './cutover-service.js';
 
-const resolver = new Resolver();
+const ResolverClass = Resolver.default ?? Resolver;
+const resolver = new ResolverClass();
 
 function originFromUrl(rawUrl) {
   try {
