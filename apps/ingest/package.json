@@ -1,0 +1,14 @@
+{
+  "name": "@changemap/ingest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@changemap/domain": "*",
+    "fastify": "^5.0.0",
+    "jose": "^6.0.0"
+  }
+}

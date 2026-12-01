@@ -1,7 +1,6 @@
 const DISPOSITIONS = new Set(['available', 'quarantined', 'consumed', 'scrapped']);
 
-export function applyInventoryEvent(projection, event) {
-  if (!projection || typeof projection !== 'object') throw new TypeError('Projection is required');
+export function validateInventoryEvent(event) {
   if (!event || typeof event !== 'object') throw new TypeError('Event is required');
   for (const name of ['eventId', 'part', 'lot', 'revision', 'site']) {
     if (typeof event[name] !== 'string' || event[name].trim() === '') {
@@ -17,6 +16,21 @@ export function applyInventoryEvent(projection, event) {
   if (!DISPOSITIONS.has(event.disposition)) {
     throw new Error(`Unknown disposition ${event.disposition}`);
   }
+  return {
+    eventId: event.eventId,
+    part: event.part,
+    lot: event.lot,
+    revision: event.revision,
+    site: event.site,
+    quantity: event.quantity,
+    disposition: event.disposition,
+    version: event.version,
+  };
+}
+
+export function applyInventoryEvent(projection, candidate) {
+  if (!projection || typeof projection !== 'object') throw new TypeError('Projection is required');
+  const event = validateInventoryEvent(candidate);
 
   const appliedIds = new Set(projection.appliedIds ?? []);
   if (appliedIds.has(event.eventId)) return { projection, result: 'duplicate' };
