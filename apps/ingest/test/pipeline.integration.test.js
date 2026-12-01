@@ -11,7 +11,7 @@ import { createKafkaPipeline } from '../src/kafka.js';
 const runIntegration = process.env.RUN_INTEGRATION === '1';
 
 test('real Postgres, Kafka, and Redis pipeline handles import, event projection, replay, tenant isolation, and Redis flush', { skip: !runIntegration }, async () => {
-  const databaseUrl = process.env.DATABASE_URL ?? 'postgres://changemap:changemap@localhost:5433/changemap';
+  const databaseUrl = process.env.DATABASE_URL ?? 'postgres://changemap:changemap@localhost:5434/changemap';
   const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
   const kafkaBrokers = (process.env.KAFKA_BROKERS ?? 'localhost:9092').split(',');
   const topic = `changemap.inventory.test.${Date.now()}`;
