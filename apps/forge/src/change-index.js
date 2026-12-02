@@ -1,3 +1,5 @@
+import { detectPortfolioConflicts } from '@changemap/domain/portfolio-conflicts';
+
 function sanitizeSegment(value) {
   return String(value ?? '').trim().replace(/[^a-zA-Z0-9._-]/g, '_');
 }
@@ -65,5 +67,43 @@ export function createChangeIndex({ storage, queryByPrefix, filterVisibleIssues 
     };
   }
 
-  return { upsertEntry, listQueue };
+  async function listPortfolioConflicts({ installationId, projectKey }) {
+    const prefix = changeIndexPrefix(installationId, projectKey);
+    const maxScan = 250;
+    const pageSize = 50;
+    const visibleItems = [];
+    let cursor;
+    let scanned = 0;
+    let truncated = false;
+
+    do {
+      const page = await queryByPrefix(prefix, { cursor, limit: Math.min(pageSize, maxScan - scanned) });
+      const rawItems = (page?.results ?? []).map((row) => row.value).filter(Boolean);
+      scanned += rawItems.length;
+      if (rawItems.length > 0) {
+        if (filterVisibleIssues) {
+          const allowedKeys = new Set(await filterVisibleIssues(rawItems.map((item) => item.issueKey)));
+          visibleItems.push(...rawItems.filter((item) => allowedKeys.has(item.issueKey)));
+        } else {
+          visibleItems.push(...rawItems);
+        }
+      }
+      const next = page?.nextCursor ?? null;
+      if (!next) break;
+      if (scanned >= maxScan || next === cursor) {
+        truncated = true;
+        break;
+      }
+      cursor = next;
+    } while (true);
+
+    return {
+      projectKey,
+      analyzedCount: visibleItems.length,
+      alerts: detectPortfolioConflicts(visibleItems),
+      truncated,
+    };
+  }
+
+  return { upsertEntry, listQueue, listPortfolioConflicts };
 }

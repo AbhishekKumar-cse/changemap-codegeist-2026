@@ -156,6 +156,22 @@ p { margin: 0; line-height: 1.5; }
 .btn-danger-text { background: transparent; color: #ae2e24; }
 
 .table-wrap { overflow-x: auto; }
+.coordination-page, .coordination-list { display: grid; gap: 16px; }
+.coordination-intro { display: flex; justify-content: space-between; align-items: center; gap: 24px; }
+.coordination-intro p, .coordination-empty p, .coordination-guidance { color: #44546f; font-size: 13px; }
+.coordination-summary { display: grid; gap: 2px; min-width: 168px; padding: 12px 16px; border-radius: 8px; background: #e9f2ff; }
+.coordination-summary strong { color: #0c66e4; font-size: 28px; line-height: 1; }
+.coordination-summary span { font-size: 12px; font-weight: 700; }
+.coordination-summary small { color: #44546f; font-size: 11px; }
+.coordination-alert { display: grid; gap: 14px; border-left: 4px solid #e2b203; }
+.coordination-alert:has(.sev-blocker) { border-left-color: #c9372c; }
+.coordination-alert-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.coordination-alert-head h2 { margin: 8px 0 0; }
+.coordination-kind { font-size: 12px; color: #44546f; text-align: right; }
+.coordination-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.coordination-change { display: grid; justify-items: start; gap: 5px; padding: 12px; border: 1px solid #dfe1e6; border-radius: 8px; background: #f7f8fa; font-size: 13px; }
+.coordination-change small { color: #44546f; }
+.coordination-change .btn { margin-top: 6px; }
 .lot-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .lot-table th { text-align: left; font-size: 11px; text-transform: uppercase; color: #626f86; padding: 8px 10px; border-bottom: 2px solid #dfe1e6; }
 .lot-table td { padding: 10px; border-bottom: 1px solid #ebecf0; }
@@ -173,8 +189,11 @@ p { margin: 0; line-height: 1.5; }
 .check-row input { width: auto !important; }
 
 @media (max-width: 780px) {
+  .topbar, .topbar-actions { flex-wrap: wrap; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .two-col, .form-grid, .form-grid-3, .doc-row { grid-template-columns: 1fr; }
+  .two-col, .form-grid, .form-grid-3, .doc-row, .coordination-pair { grid-template-columns: 1fr; }
+  .coordination-intro, .coordination-alert-head { flex-direction: column; align-items: stretch; }
+  .coordination-kind { text-align: left; }
   .pipeline-strip { flex-direction: column; align-items: stretch; }
   .pipe-arrow { display: none; }
 }

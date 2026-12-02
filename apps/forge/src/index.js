@@ -219,6 +219,15 @@ resolver.define('listChangeQueue', async ({ context, payload }) => {
   });
 });
 
+resolver.define('listPortfolioConflicts', async ({ context, payload }) => {
+  const installationId = context?.installContext ?? context?.cloudId;
+  const projectKey = context?.extension?.project?.key ?? (typeof payload?.projectKey === 'string' ? payload.projectKey.trim() : '');
+  if (!installationId || !projectKey) {
+    throw new Error('Open ChangeMap from a Jira project to review portfolio conflicts');
+  }
+  return changeIndex.listPortfolioConflicts({ installationId, projectKey });
+});
+
 resolver.define('getConnectionsHealth', async ({ context }) => {
   let remoteOk = false;
   let remoteMessage = '';

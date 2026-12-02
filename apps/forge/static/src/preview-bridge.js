@@ -1,3 +1,5 @@
+import { detectPortfolioConflicts } from '@changemap/domain/portfolio-conflicts';
+
 const SAMPLE_ISSUES = {
   'PLAT-1': {
     issue: {
@@ -53,6 +55,19 @@ const SAMPLE_ISSUES = {
       { part: 'VLV-210', lot: 'LOT-21', revision: 'R1', site: 'Plant-2', quantity: 8, disposition: 'quarantined', version: 1 },
     ],
     documents: [{ id: '3833858', title: 'Valve Pressure Test', reviewedRevision: 'R2' }],
+  },
+  'PLAT-5': {
+    issue: {
+      key: 'PLAT-5', projectKey: 'PLAT',
+      summary: 'Sensor Assembly Rev B → Rev C Ramp', status: 'To Do', type: 'Engineering Change', linkedIssues: [],
+    },
+    cutover: {
+      version: 1,
+      change: { part: 'SNS-400', fromRevision: 'B', toRevision: 'C', effectiveDate: '2026-12-20', sites: ['Plant-1'] },
+      documentLinks: [], signoffs: [], reviewTasks: {}, waves: [], passports: [],
+      history: [{ at: '2026-12-01T12:00:00Z', summary: 'Configured SNS-400 (B -> C)' }],
+    },
+    lots: [], documents: [],
   },
 };
 
@@ -129,6 +144,16 @@ export async function invokeBridge(fn, payload = {}) {
         };
       });
       return { projectKey: 'PLAT', items, nextCursor: null };
+    }
+
+    if (fn === 'listPortfolioConflicts') {
+      const queue = await invokeBridge('listChangeQueue');
+      return {
+        projectKey: queue.projectKey,
+        analyzedCount: queue.items.length,
+        alerts: detectPortfolioConflicts(queue.items),
+        truncated: false,
+      };
     }
 
     if (fn === 'getConnectionsHealth') {

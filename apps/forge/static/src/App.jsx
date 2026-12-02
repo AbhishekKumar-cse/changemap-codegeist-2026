@@ -29,8 +29,9 @@ function toFormState(cutover) {
 
 export default function App() {
   const [forgeCtx, setForgeCtx] = useState(null);
-  const [viewMode, setViewMode] = useState('loading'); // queue | health | workspace
+  const [viewMode, setViewMode] = useState('loading'); // queue | coordination | health | workspace
   const [queue, setQueue] = useState({ projectKey: '', items: [], nextCursor: null });
+  const [portfolio, setPortfolio] = useState(null);
   const [health, setHealth] = useState(null);
   const [selectedIssueKey, setSelectedIssueKey] = useState('');
   const [openKeyInput, setOpenKeyInput] = useState('');
@@ -134,6 +135,22 @@ export default function App() {
       setViewMode('health');
     } catch (reason) {
       setError(reason.message ?? 'Could not check connections');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openCoordination() {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await invokeBridge('listPortfolioConflicts', {
+        projectKey: forgeCtx?.extension?.project?.key,
+      });
+      setPortfolio(result);
+      setViewMode('coordination');
+    } catch (reason) {
+      setError(reason.message ?? 'Could not check changes for conflicts');
     } finally {
       setBusy(false);
     }
@@ -327,6 +344,8 @@ export default function App() {
           <h1>
             {viewMode === 'queue'
               ? `Project Change Queue (${queue.projectKey || 'Jira'})`
+              : viewMode === 'coordination'
+                ? `Portfolio Coordination (${portfolio?.projectKey || 'Jira'})`
               : viewMode === 'health'
                 ? 'Connections & Health'
                 : issue
@@ -340,6 +359,9 @@ export default function App() {
             <>
               <button type="button" className={viewMode === 'queue' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openQueue} disabled={busy}>
                 Change Queue
+              </button>
+              <button type="button" className={viewMode === 'coordination' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openCoordination} disabled={busy}>
+                Coordination
               </button>
               <button type="button" className={viewMode === 'health' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openHealth} disabled={busy}>
                 Connections
@@ -411,6 +433,64 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {viewMode === 'coordination' && portfolio && (
+        <section className="coordination-page" aria-label="Cross-change coordination alerts">
+          <div className="card coordination-intro">
+            <div>
+              <h2>Changes that need a shared plan</h2>
+              <p>Changes to the same part and site can compete for a rollout window. Review both Jira records before committing a site wave.</p>
+            </div>
+            <div className="coordination-summary">
+              <strong>{portfolio.alerts.length}</strong>
+              <span>{portfolio.alerts.length === 1 ? 'coordination alert' : 'coordination alerts'}</span>
+              <small>Across {portfolio.analyzedCount} visible indexed changes</small>
+            </div>
+          </div>
+          {portfolio.truncated && (
+            <div className="banner banner-info" role="status">The project has more than 250 indexed changes. This view covers the first 250; review the remaining changes in Jira.</div>
+          )}
+          {portfolio.alerts.length === 0 ? (
+            <div className="card coordination-empty">
+              <h2>No potential clashes found</h2>
+              <p>Visible indexed changes have no same-part, same-site rollout dates within 14 days. New or unindexed changes are not included.</p>
+            </div>
+          ) : (
+            <div className="coordination-list">
+              {portfolio.alerts.map((alert) => (
+                <article className="card coordination-alert" key={alert.id}>
+                  <div className="coordination-alert-head">
+                    <div>
+                      <span className={`sev-pill ${alert.severity === 'high' ? 'sev-blocker' : 'sev-review'}`}>
+                        {alert.severity === 'high' ? 'Same-day conflict' : 'Review together'}
+                      </span>
+                      <h2>{alert.part} · {alert.sites.join(', ')}</h2>
+                    </div>
+                    <span className="coordination-kind">{alert.kind === 'revision-collision'
+                      ? 'Different target revisions on the same date'
+                      : alert.kind === 'duplicate-rollout'
+                        ? 'Possible duplicate rollout'
+                        : `Different target revisions ${alert.daysApart} days apart`}</span>
+                  </div>
+                  <div className="coordination-pair">
+                    {alert.changes.map((change) => (
+                      <div className="coordination-change" key={change.issueKey}>
+                        <strong>{change.issueKey}</strong>
+                        <span>{change.summary || 'Engineering change'}</span>
+                        <small>Rev {change.fromRevision} → {change.toRevision} · Effective {change.effectiveDate}</small>
+                        <button type="button" className="btn btn-secondary" onClick={() => openWorkspace(change.issueKey)} disabled={busy}>
+                          Open change →
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="coordination-guidance">Coordination signal only. Confirm the sequence and site ownership with the change owners; this alert does not change either readiness verdict.</p>
+                </article>
+              ))}
             </div>
           )}
         </section>

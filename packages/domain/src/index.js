@@ -1,6 +1,7 @@
 export { parseInventoryCsv } from './inventory-csv.js';
 export { applyInventoryEvent, validateInventoryEvent } from './inventory-events.js';
 export { evaluateCutover, fingerprintForRole, POLICY_VERSION } from './cutover.js';
+export { detectPortfolioConflicts } from './portfolio-conflicts.js';
 export {
   createCutoverRecord,
   cutoverStorageKey,

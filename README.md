@@ -1,6 +1,10 @@
 # ChangeMap
 
-**ChangeMap** is an Atlassian Forge application and event-driven inventory backend for **manufacturing revision cutovers**. When part revision **B** replaces revision **A**, ChangeMap answers what stock remains across sites, which linked Jira work blocks cutover, which Confluence instructions need human review, and whether existing role sign-offs (`production`, `quality`, `documentation`) are still valid against the current evidence.
+**ChangeMap** is an Atlassian Forge application and event-driven inventory backend for manufacturing changes. Its Jira project page includes a Change Queue and **Portfolio Coordination** view; each change has a workspace for revision impact, reviews, site waves, and evidence snapshots. When part revision **B** replaces revision **A**, ChangeMap answers what stock remains across sites, which linked Jira work blocks cutover, which Confluence instructions need human review, and whether existing role sign-offs (`production`, `quality`, `documentation`) are still valid against the current evidence.
+
+### Portfolio Coordination
+
+The project-level Coordination view checks visible indexed changes for the same part and site with effective dates within 14 days. It highlights different target revisions on the same day, nearby rollout windows, and possible duplicate same-day rollouts. Each alert opens both Jira-linked changes so an engineer can agree on a sequence with the owners. These alerts are review signals; they do not change either change's readiness verdict. The scan covers up to 250 indexed changes in a project and reports when that limit is reached. Changes not yet saved or indexed are not included.
 
 ## Architecture
 
