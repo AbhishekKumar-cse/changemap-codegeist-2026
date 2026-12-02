@@ -1,4 +1,11 @@
 modules:
+  jira:projectPage:
+    - key: changemap-project-page
+      resource: changemap-ui
+      resolver:
+        function: panel-resolver
+      title: ChangeMap
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   jira:issuePanel:
     - key: changemap-panel
       resource: changemap-ui
@@ -68,7 +75,7 @@ permissions:
     - storage:app
 remotes:
   - key: changemap-ingest
-    baseUrl: https://neat-bat-21.loca.lt
+    baseUrl: https://tasty-snail-91.loca.lt
     operations:
       - compute
       - storage

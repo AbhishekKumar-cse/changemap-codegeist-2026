@@ -16,6 +16,14 @@ services:
         value: changemap.inventory.events
       - key: KAFKA_GROUP_ID
         value: changemap-ingest-consumer
+      - key: KAFKA_SSL
+        value: "true"
+      - key: KAFKA_SASL_MECHANISM
+        sync: false
+      - key: KAFKA_SASL_USERNAME
+        sync: false
+      - key: KAFKA_SASL_PASSWORD
+        sync: false
       - key: REDIS_URL
         sync: false
       - key: INVENTORY_CACHE_TTL_SECONDS

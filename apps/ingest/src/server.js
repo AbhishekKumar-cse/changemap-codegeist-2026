@@ -13,8 +13,7 @@ const config = loadConfig();
 const pool = new pg.Pool({ connectionString: config.databaseUrl });
 const redis = new Redis(config.redisUrl);
 const kafka = new Kafka({
-  clientId: 'changemap-ingest',
-  brokers: config.kafkaBrokers,
+  ...config.kafkaClient,
   logLevel: logLevel.WARN,
 });
 

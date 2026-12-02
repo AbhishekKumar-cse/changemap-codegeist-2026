@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Kafka, logLevel } from 'kafkajs';
 import { validateInventoryEvent } from '@changemap/domain';
+import { buildKafkaClientOptions } from './config.js';
 
 function parseArgs(argv) {
   const args = {};
@@ -41,7 +42,10 @@ const brokers = (process.env.KAFKA_BROKERS ?? 'localhost:9092')
   .filter(Boolean);
 const topic = process.env.KAFKA_TOPIC?.trim() || 'changemap.inventory.events';
 
-const kafka = new Kafka({ clientId: 'changemap-event-cli', brokers, logLevel: logLevel.WARN });
+const kafka = new Kafka({
+  ...buildKafkaClientOptions(process.env, { clientId: 'changemap-event-cli', brokers }),
+  logLevel: logLevel.WARN,
+});
 const producer = kafka.producer();
 
 await producer.connect();

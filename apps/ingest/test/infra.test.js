@@ -17,6 +17,31 @@ test('loadConfig validates required environment variables', () => {
   assert.equal(config.port, 3001);
   assert.deepEqual(config.kafkaBrokers, ['localhost:9092']);
   assert.equal(config.ttlSeconds, 30);
+  assert.equal(config.kafkaClient.ssl, undefined);
+
+  const saslConfig = loadConfig({
+    FORGE_APP_ID: 'ari:cloud:ecosystem::app/57c30b2b-deb0-4ca8-a093-295419f78556',
+    DATABASE_URL: 'postgres://changemap:changemap@localhost:5432/changemap',
+    KAFKA_BROKERS: 'seed.redpanda.cloud:9092',
+    KAFKA_SSL: 'true',
+    KAFKA_SASL_MECHANISM: 'scram-sha-256',
+    KAFKA_SASL_USERNAME: 'svc',
+    KAFKA_SASL_PASSWORD: 'secret',
+    REDIS_URL: 'rediss://default:secret@redis.upstash.io:6379',
+  });
+  assert.equal(saslConfig.kafkaClient.ssl, true);
+  assert.equal(saslConfig.kafkaClient.sasl.mechanism, 'scram-sha-256');
+
+  assert.throws(
+    () => loadConfig({
+      FORGE_APP_ID: 'ari:cloud:ecosystem::app/57c30b2b-deb0-4ca8-a093-295419f78556',
+      DATABASE_URL: 'postgres://changemap:changemap@localhost:5432/changemap',
+      KAFKA_BROKERS: 'seed.redpanda.cloud:9092',
+      KAFKA_SASL_MECHANISM: 'scram-sha-256',
+      REDIS_URL: 'redis://localhost:6379',
+    }),
+    /KAFKA_SASL_USERNAME/,
+  );
 });
 
 test('inventory cache fails open if Redis errors or is flushed', async () => {
