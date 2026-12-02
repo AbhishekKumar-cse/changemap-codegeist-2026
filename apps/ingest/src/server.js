@@ -35,6 +35,12 @@ const app = createApp({
   verifyFit: createFitVerifier({ appId: config.forgeAppId }),
   inventory,
   publisher: pipeline,
+  checkReadiness: async () => {
+    await pool.query('SELECT 1');
+    const pong = await redis.ping();
+    if (pong !== 'PONG') throw new Error('Redis ping failed');
+    return { postgres: true, redis: true };
+  },
   logger: true,
 });
 

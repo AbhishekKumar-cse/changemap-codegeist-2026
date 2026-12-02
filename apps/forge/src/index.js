@@ -107,12 +107,14 @@ async function createJiraReviewTask({ parentIssue, cutover, role }) {
   };
 }
 
+const tunnelHeaders = process.env.TUNNEL_BYPASS === 'true' ? { 'bypass-tunnel-reminder': 'true' } : {};
+
 const inventoryClient = {
   async listByPart(part) {
     const response = await invokeRemote('changemap-ingest', {
       path: `/v1/inventory?part=${encodeURIComponent(part)}`,
       method: 'GET',
-      headers: { 'bypass-tunnel-reminder': 'true' },
+      headers: tunnelHeaders,
     });
     if (!response.ok) {
       throw new Error(`Remote inventory returned ${response.status}`);
@@ -125,7 +127,7 @@ const inventoryClient = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'bypass-tunnel-reminder': 'true',
+        ...tunnelHeaders,
       },
       body: JSON.stringify({ csv }),
     });
@@ -140,7 +142,7 @@ const inventoryClient = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'bypass-tunnel-reminder': 'true',
+        ...tunnelHeaders,
       },
       body: JSON.stringify(event),
     });

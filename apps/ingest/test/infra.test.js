@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createApp } from '../src/app.js';
 import { createInventoryCache, inventoryCacheKey } from '../src/cache.js';
 import { loadConfig } from '../src/config.js';
 
@@ -46,4 +47,26 @@ test('inventory cache fails open if Redis errors or is flushed', async () => {
   assert.equal(await failingCache.get('inst-1', 'SNS-400'), null);
   await failingCache.set('inst-1', 'SNS-400', []);
   await failingCache.invalidate('inst-1', 'SNS-400');
+});
+
+test('/ready returns 200 when dependencies pass and 503 when degraded', async () => {
+  let healthy = true;
+  const app = createApp({
+    verifyFit: async () => ({ installationId: 'inst-1' }),
+    inventory: { list: async () => [], importSnapshot: async () => ({}) },
+    publisher: { publish: async () => {} },
+    checkReadiness: async () => {
+      if (!healthy) throw new Error('Postgres unavailable');
+      return { postgres: true, redis: true };
+    },
+  });
+
+  const okRes = await app.inject({ method: 'GET', url: '/ready' });
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.json().postgres, true);
+
+  healthy = false;
+  const errRes = await app.inject({ method: 'GET', url: '/ready' });
+  assert.equal(errRes.statusCode, 503);
+  assert.equal(errRes.json().status, 'not-ready');
 });

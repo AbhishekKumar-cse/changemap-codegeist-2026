@@ -6,7 +6,7 @@ function partFromQuery(query) {
   return typeof part === 'string' && part.length <= 100 && part.trim() !== '' ? part.trim() : null;
 }
 
-export function createApp({ verifyFit, inventory, publisher, logger = false }) {
+export function createApp({ verifyFit, inventory, publisher, checkReadiness = null, logger = false }) {
   const app = Fastify({ logger, bodyLimit: 1024 * 1024 });
 
   async function authenticate(request, reply) {
@@ -21,6 +21,16 @@ export function createApp({ verifyFit, inventory, publisher, logger = false }) {
   }
 
   app.get('/health', async () => ({ status: 'ok' }));
+
+  app.get('/ready', async (_request, reply) => {
+    if (!checkReadiness) return { status: 'ready' };
+    try {
+      const details = await checkReadiness();
+      return { status: 'ready', ...details };
+    } catch (error) {
+      return reply.code(503).send({ status: 'not-ready', error: error?.message || 'Dependency check failed' });
+    }
+  });
 
   app.get('/v1/inventory', { preHandler: authenticate }, async (request, reply) => {
     const part = partFromQuery(request.query);
