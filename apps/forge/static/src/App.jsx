@@ -1,11 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getForgeContext, invokeBridge, isLocalPreview } from './preview-bridge.js';
 
 const VERDICT_META = {
-  'needs-information': { label: 'Needs information', tone: 'neutral', hint: 'Required source evidence is missing or cutover is unconfigured.' },
-  blocked: { label: 'Blocked', tone: 'danger', hint: 'Resolve old-revision available stock or open Jira blockers before approval.' },
-  'review-in-progress': { label: 'Review in progress', tone: 'warning', hint: 'No blockers remain; waiting on role sign-offs or document reviews.' },
-  'ready-for-human-approval': { label: 'Ready for human approval', tone: 'success', hint: 'All evidence checks and role sign-offs are current. Human release decision required.' },
+  'needs-information': {
+    label: 'NEEDS INFO',
+    tone: 'neutral',
+    hint: 'Required source evidence is missing or cutover specification is unconfigured.',
+  },
+  blocked: {
+    label: 'BLOCKED',
+    tone: 'danger',
+    hint: 'Resolve old-revision available stock or open Jira dependencies before approval.',
+  },
+  'review-in-progress': {
+    label: 'IN REVIEW',
+    tone: 'warning',
+    hint: 'No stock blockers remain; awaiting role sign-offs or document reviews.',
+  },
+  'ready-for-human-approval': {
+    label: 'READY FOR HUMAN',
+    tone: 'success',
+    hint: 'All automated evidence checks and role attestations are current. Human release sign-off required.',
+  },
+};
+
+const ROLE_LABELS = {
+  production: 'Manufacturing Eng',
+  quality: 'Quality Assurance',
+  documentation: 'Supply Chain / Docs',
 };
 
 const SAMPLE_CSVS = {
@@ -27,14 +49,198 @@ function toFormState(cutover) {
   };
 }
 
+function formatRole(role) {
+  return ROLE_LABELS[role] || role;
+}
+
+function StatusBadge({ tone = 'neutral', children }) {
+  return (
+    <span className={`badge badge-${tone}`}>
+      <span className={`led led-${tone}`} />
+      {children}
+    </span>
+  );
+}
+
+const Icons = {
+  queue: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M2.5 4h11M2.5 8h11M2.5 12h7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  ),
+  grid: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="9" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  ),
+  layers: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2L14 5.5L8 9L2 5.5L8 2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M2 8.5L8 12L14 8.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  pulse: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M1.5 8h3l2-4.5 3 9 2-4.5h3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  search: (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  ),
+  arrowRight: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 8h10M9.5 4.5L13 8l-3.5 3.5" stroke="#94a3b8" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  shield: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 1.8L13 3.8v3.7c0 3.2-2.1 5.6-5 6.7-2.9-1.1-5-3.5-5-6.7V3.8L8 1.8z" stroke="#0052cc" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M5.8 8.2l1.5 1.5 3-3.2" stroke="#0052cc" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  bolt: (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z" stroke="#0052cc" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  ),
+  stamp: (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" stroke="#059669" strokeWidth="1.4" />
+      <path d="M5.5 8.2l1.8 1.8 3.2-3.6" stroke="#059669" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+};
+
+function SidebarRail({
+  projectKey,
+  viewMode,
+  queueItems,
+  selectedIssueKey,
+  portfolioCount,
+  health,
+  inventoryConnected,
+  busy,
+  onSelectQueue,
+  onSelectCoordination,
+  onSelectHealth,
+  onOpenWorkspace,
+}) {
+  const activeKey = selectedIssueKey || queueItems[0]?.issueKey || 'PLAT-1';
+  const streamLive = health ? health.remoteInventory?.ok : inventoryConnected !== false;
+
+  return (
+    <aside className="sidebar-rail" aria-label="ChangeMap navigation">
+      <div className="brand-lockup">
+        <div className="logo-mark">CM</div>
+        <div className="brand-meta">
+          <span className="brand-name">ChangeMap</span>
+          <span className="brand-sub">REV CUTOVER · {projectKey || 'PLAT'}</span>
+        </div>
+      </div>
+
+      <div className="rail-section">
+        <span className="rail-heading">Control Tower</span>
+        <button
+          type="button"
+          className={`rail-item ${viewMode === 'queue' ? 'active' : ''}`}
+          onClick={onSelectQueue}
+          disabled={busy}
+        >
+          {Icons.queue}
+          <span className="rail-item-label">Change Queue</span>
+          <span className="rail-count">{queueItems.length}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`rail-item ${viewMode === 'coordination' ? 'active' : ''}`}
+          onClick={onSelectCoordination}
+          disabled={busy}
+        >
+          {Icons.grid}
+          <span className="rail-item-label">Coordination</span>
+          <span className="rail-count">{portfolioCount ?? '—'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`rail-item ${viewMode === 'workspace' ? 'active' : ''}`}
+          onClick={() => onOpenWorkspace(activeKey)}
+          disabled={busy}
+        >
+          {Icons.layers}
+          <span className="rail-item-label">Workspace · {activeKey}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`rail-item ${viewMode === 'health' ? 'active' : ''}`}
+          onClick={onSelectHealth}
+          disabled={busy}
+        >
+          {Icons.pulse}
+          <span className="rail-item-label">Connections</span>
+          <span className="rail-count">{streamLive ? 'OK' : 'WARN'}</span>
+        </button>
+      </div>
+
+      {queueItems.length > 0 && (
+        <div className="rail-section">
+          <span className="rail-heading">Open Records</span>
+          {queueItems.slice(0, 5).map((item) => {
+            const tone = VERDICT_META[item.verdict]?.tone || 'neutral';
+            const isSelected = viewMode === 'workspace' && selectedIssueKey === item.issueKey;
+            return (
+              <button
+                key={item.issueKey}
+                type="button"
+                className={`rail-record ${isSelected ? 'active' : ''}`}
+                onClick={() => onOpenWorkspace(item.issueKey)}
+                disabled={busy}
+              >
+                <span className={`led led-${tone}`} />
+                <div className="rail-record-meta">
+                  <span className="rail-record-key">{item.issueKey}</span>
+                  <span className="rail-record-part">
+                    {item.part} · {item.fromRevision}→{item.toRevision}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="rail-spacer" />
+
+      <div className="rail-footer">
+        <div className="rail-footer-title">
+          <span className={`led ${streamLive ? 'led-success' : 'led-danger'}`} />
+          <span>{streamLive ? 'REDPANDA STREAM · LIVE' : 'REDPANDA STREAM · OFFLINE'}</span>
+        </div>
+        <span className="rail-footer-sub">
+          {isLocalPreview() ? 'preview-bridge · interactive' : 'changemap-ingest · telemetry'}
+        </span>
+      </div>
+    </aside>
+  );
+}
+
 export default function App() {
   const [forgeCtx, setForgeCtx] = useState(null);
   const [viewMode, setViewMode] = useState('loading'); // queue | coordination | health | workspace
-  const [queue, setQueue] = useState({ projectKey: '', items: [], nextCursor: null });
+  const [queue, setQueue] = useState({ projectKey: 'PLAT', items: [], nextCursor: null });
   const [portfolio, setPortfolio] = useState(null);
   const [health, setHealth] = useState(null);
   const [selectedIssueKey, setSelectedIssueKey] = useState('');
   const [openKeyInput, setOpenKeyInput] = useState('');
+  const [queueFilter, setQueueFilter] = useState('');
 
   const [state, setState] = useState(null);
   const [tab, setTab] = useState('overview');
@@ -42,7 +248,14 @@ export default function App() {
   const [csvText, setCsvText] = useState(SAMPLE_CSVS['SNS-400']);
   const [showImport, setShowImport] = useState(false);
   const [showEventForm, setShowEventForm] = useState(false);
-  const [eventForm, setEventForm] = useState({ lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: '0', disposition: 'consumed', version: '1' });
+  const [eventForm, setEventForm] = useState({
+    lot: 'LOT-101',
+    revision: 'A',
+    site: 'Plant-1',
+    quantity: '0',
+    disposition: 'consumed',
+    version: '1',
+  });
 
   const [whatIfResult, setWhatIfResult] = useState(null);
   const [simLotId, setSimLotId] = useState('LOT-101');
@@ -56,6 +269,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
+  const [panelExpanded, setPanelExpanded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -77,6 +291,7 @@ export default function App() {
           setState(res);
           setForm(toFormState(res.cutover));
           setEditing(!res.cutover);
+          if (res.lots?.[0]?.lot) setSimLotId(res.lots[0].lot);
         }
       } catch (reason) {
         if (active) setError(reason.message ?? 'Unable to initialize ChangeMap');
@@ -91,20 +306,26 @@ export default function App() {
     setTimeout(() => setToast(''), 4000);
   }
 
-  async function openWorkspace(issueKey) {
+  async function openWorkspace(issueKey, initialTab = 'overview') {
     const clean = issueKey.trim().toUpperCase();
     if (!clean) return;
     setBusy(true);
     setError('');
     setWhatIfResult(null);
+    setShowImport(false);
+    setShowEventForm(false);
     try {
       const res = await invokeBridge('getCutoverState', { issueKey: clean });
       setSelectedIssueKey(clean);
       setState(res);
       setForm(toFormState(res.cutover));
       setEditing(!res.cutover);
+      if (res.lots?.[0]?.lot) setSimLotId(res.lots[0].lot);
+      if (res.cutover?.change?.sites?.[0]) {
+        setWaveForm((w) => ({ ...w, site: res.cutover.change.sites[0] }));
+      }
       setViewMode('workspace');
-      setTab('overview');
+      setTab(initialTab);
     } catch (reason) {
       setError(reason.message ?? `Could not open ${clean}`);
     } finally {
@@ -185,9 +406,13 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invokeBridge('recordSignoff', { issueKey: selectedIssueKey, role: review.role, fingerprint: review.fingerprint });
+      const next = await invokeBridge('recordSignoff', {
+        issueKey: selectedIssueKey,
+        role: review.role,
+        fingerprint: review.fingerprint,
+      });
       setState(next);
-      flashToast(`Recorded ${review.role} sign-off`);
+      flashToast(`Recorded ${formatRole(review.role)} sign-off`);
     } catch (reason) {
       setError(reason.message ?? 'Could not record sign-off');
     } finally {
@@ -261,13 +486,15 @@ export default function App() {
     setError('');
     try {
       const mutations = {
-        lotUpdates: simLotId ? [{ lot: simLotId, disposition: simLotDisp, quantity: simLotDisp === 'consumed' ? 0 : undefined }] : [],
+        lotUpdates: simLotId
+          ? [{ lot: simLotId, disposition: simLotDisp, quantity: simLotDisp === 'consumed' ? 0 : undefined }]
+          : [],
         resolvedIssueKeys: simResolveAllIssues ? (issue?.linkedIssues ?? []).map((i) => i.key) : [],
         reviewedDocIds: simReviewAllDocs ? (documents ?? []).map((d) => d.id) : [],
       };
       const sim = await invokeBridge('runWhatIf', { issueKey: selectedIssueKey, mutations });
       setWhatIfResult(sim);
-      flashToast('What-if simulation complete (no data modified)');
+      flashToast('What-if simulation complete (advisory only)');
     } catch (reason) {
       setError(reason.message ?? 'What-if simulation failed');
     } finally {
@@ -296,6 +523,7 @@ export default function App() {
     try {
       const next = await invokeBridge('capturePassport', { issueKey: selectedIssueKey });
       setState(next);
+      setTab('passport');
       flashToast('Captured immutable Change Passport snapshot');
     } catch (reason) {
       setError(reason.message ?? 'Could not capture Passport');
@@ -311,7 +539,7 @@ export default function App() {
       const next = await invokeBridge('createReviewTask', { issueKey: selectedIssueKey, role, confirm: true });
       setState(next);
       setConfirmRole('');
-      flashToast(`Created Jira review task for ${role}`);
+      flashToast(`Created Jira review task for ${formatRole(role)}`);
     } catch (reason) {
       setError(reason.message ?? 'Could not create review task');
     } finally {
@@ -328,643 +556,1360 @@ export default function App() {
   const passports = cutover?.passports ?? [];
   const verdictMeta = VERDICT_META[evaluation?.verdict] ?? VERDICT_META['needs-information'];
 
-  const blockersCount = (evaluation?.findings ?? []).filter((f) => f.severity === 'blocker').length;
+  const blockersCount = (evaluation?.findings ?? []).filter((f) => f.severity === 'blocker' || f.severity === 'missing-evidence').length;
   const reviewsCount = (evaluation?.findings ?? []).filter((f) => f.severity === 'review').length;
   const validSignoffs = (evaluation?.reviews ?? []).filter((r) => r.status === 'valid').length;
   const totalRoles = evaluation?.reviews?.length || 3;
+  const oldAvailableUnits = cutover
+    ? lots
+        .filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0 && l.disposition === 'available')
+        .reduce((sum, l) => sum + Number(l.quantity || 0), 0)
+    : 0;
   const oldAvailableLots = cutover
     ? lots.filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0 && l.disposition === 'available').length
     : 0;
 
-  return (
-    <main className="shell">
-      <header className="topbar">
-        <div>
-          <span className="eyebrow">CHANGEMAP · REVISION CUTOVER CONTROL</span>
-          <h1>
-            {viewMode === 'queue'
-              ? `Project Change Queue (${queue.projectKey || 'Jira'})`
-              : viewMode === 'coordination'
-                ? `Portfolio Coordination (${portfolio?.projectKey || 'Jira'})`
-              : viewMode === 'health'
-                ? 'Connections & Health'
-                : issue
-                  ? `${issue.key}: ${issue.summary}`
-                  : 'ChangeMap'}
-          </h1>
-        </div>
-        <div className="topbar-actions">
-          {isLocalPreview() && <span className="preview-pill">Local Interactive Preview</span>}
-          {forgeCtx?.moduleKey === 'changemap-project-page' && (
-            <>
-              <button type="button" className={viewMode === 'queue' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openQueue} disabled={busy}>
-                Change Queue
-              </button>
-              <button type="button" className={viewMode === 'coordination' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openCoordination} disabled={busy}>
-                Coordination
-              </button>
-              <button type="button" className={viewMode === 'health' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openHealth} disabled={busy}>
-                Connections
-              </button>
-            </>
-          )}
-          {viewMode === 'workspace' && issue && (
-            <button type="button" className="btn btn-secondary" onClick={handleRefresh} disabled={busy}>
-              {busy ? 'Syncing…' : 'Sync Evidence'}
-            </button>
-          )}
-        </div>
-      </header>
+  const filteredQueueItems = useMemo(() => {
+    const q = queueFilter.trim().toLowerCase();
+    if (!q) return queue.items;
+    return queue.items.filter(
+      (item) =>
+        item.issueKey.toLowerCase().includes(q) ||
+        item.part.toLowerCase().includes(q) ||
+        (item.summary || '').toLowerCase().includes(q) ||
+        (item.sites || []).some((s) => s.toLowerCase().includes(q)),
+    );
+  }, [queue.items, queueFilter]);
 
-      {error && <div className="banner banner-error" role="alert">{error}</div>}
-      {toast && <div className="banner banner-info" role="status">{toast}</div>}
+  const queueCounts = useMemo(() => {
+    const all = queue.items || [];
+    return {
+      total: all.length,
+      blocked: all.filter((i) => i.verdict === 'blocked').length,
+      review: all.filter((i) => i.verdict === 'review-in-progress').length,
+      ready: all.filter((i) => i.verdict === 'ready-for-human-approval').length,
+    };
+  }, [queue.items]);
 
-      {viewMode === 'queue' && (
-        <section className="card">
-          <div className="card-head">
-            <h2>Active Engineering Changes ({queue.items.length})</h2>
-            <form
-              className="form-actions"
-              onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput); }}
-            >
-              <input
-                placeholder="Open Jira key (e.g. PLAT-1)"
-                value={openKeyInput}
-                onChange={(e) => setOpenKeyInput(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary" disabled={busy}>Open Issue</button>
-            </form>
-          </div>
-          {queue.items.length === 0 ? (
-            <p className="empty">No cutovers configured in this project yet. Open any Jira issue key above to configure one.</p>
-          ) : (
-            <div className="table-wrap">
-              <table className="lot-table">
-                <thead>
-                  <tr>
-                    <th>Issue</th>
-                    <th>Part</th>
-                    <th>Revision</th>
-                    <th>Effective</th>
-                    <th>Sites</th>
-                    <th>Verdict</th>
-                    <th>Blockers</th>
-                    <th>Open Reviews</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {queue.items.map((item) => (
-                    <tr key={item.issueKey}>
-                      <td><strong>{item.issueKey}</strong></td>
-                      <td>{item.part}</td>
-                      <td>{item.fromRevision} → {item.toRevision}</td>
-                      <td>{item.effectiveDate}</td>
-                      <td>{(item.sites ?? []).join(', ')}</td>
-                      <td><span className={`verdict-pill tone-${VERDICT_META[item.verdict]?.tone || 'neutral'}`}>{VERDICT_META[item.verdict]?.label || item.verdict}</span></td>
-                      <td>{item.blockerCount}</td>
-                      <td>{item.openReviews}</td>
-                      <td>
-                        <button type="button" className="btn btn-secondary" onClick={() => openWorkspace(item.issueKey)} disabled={busy}>
-                          Workspace →
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
+  const isProjectPage = forgeCtx?.moduleKey === 'changemap-project-page';
+  const projectKey = queue.projectKey || forgeCtx?.extension?.project?.key || issue?.projectKey || 'PLAT';
 
-      {viewMode === 'coordination' && portfolio && (
-        <section className="coordination-page" aria-label="Cross-change coordination alerts">
-          <div className="card coordination-intro">
-            <div>
-              <h2>Changes that need a shared plan</h2>
-              <p>Changes to the same part and site can compete for a rollout window. Review both Jira records before committing a site wave.</p>
-            </div>
-            <div className="coordination-summary">
-              <strong>{portfolio.alerts.length}</strong>
-              <span>{portfolio.alerts.length === 1 ? 'coordination alert' : 'coordination alerts'}</span>
-              <small>Across {portfolio.analyzedCount} visible indexed changes</small>
-            </div>
-          </div>
-          {portfolio.truncated && (
-            <div className="banner banner-info" role="status">The project has more than 250 indexed changes. This view covers the first 250; review the remaining changes in Jira.</div>
-          )}
-          {portfolio.alerts.length === 0 ? (
-            <div className="card coordination-empty">
-              <h2>No potential clashes found</h2>
-              <p>Visible indexed changes have no same-part, same-site rollout dates within 14 days. New or unindexed changes are not included.</p>
-            </div>
-          ) : (
-            <div className="coordination-list">
-              {portfolio.alerts.map((alert) => (
-                <article className="card coordination-alert" key={alert.id}>
-                  <div className="coordination-alert-head">
-                    <div>
-                      <span className={`sev-pill ${alert.severity === 'high' ? 'sev-blocker' : 'sev-review'}`}>
-                        {alert.severity === 'high' ? 'Same-day conflict' : 'Review together'}
-                      </span>
-                      <h2>{alert.part} · {alert.sites.join(', ')}</h2>
-                    </div>
-                    <span className="coordination-kind">{alert.kind === 'revision-collision'
-                      ? 'Different target revisions on the same date'
-                      : alert.kind === 'duplicate-rollout'
-                        ? 'Possible duplicate rollout'
-                        : `Different target revisions ${alert.daysApart} days apart`}</span>
-                  </div>
-                  <div className="coordination-pair">
-                    {alert.changes.map((change) => (
-                      <div className="coordination-change" key={change.issueKey}>
-                        <strong>{change.issueKey}</strong>
-                        <span>{change.summary || 'Engineering change'}</span>
-                        <small>Rev {change.fromRevision} → {change.toRevision} · Effective {change.effectiveDate}</small>
-                        <button type="button" className="btn btn-secondary" onClick={() => openWorkspace(change.issueKey)} disabled={busy}>
-                          Open change →
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="coordination-guidance">Coordination signal only. Confirm the sequence and site ownership with the change owners; this alert does not change either readiness verdict.</p>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+  const latestPassport = passports.length > 0 ? passports[passports.length - 1] : null;
+  const primaryStampFp = evaluation?.reviews?.[0]?.fingerprint || 'pending-evaluation';
 
-      {viewMode === 'health' && (
-        <section className="card">
-          <h2>Platform Connections & Health</h2>
-          <ul className="item-list">
-            <li className="item-row">
-              <span className={`sev-pill ${health?.remoteInventory?.ok ? 'sev-neutral' : 'sev-blocker'}`}>
-                {health?.remoteInventory?.ok ? 'Online' : 'Offline'}
-              </span>
-              <div className="item-body">
-                <strong>Forge Remote Inventory API (Kafka + PostgreSQL + Redis)</strong>
-                <small>{health?.remoteInventory?.message || 'Checking…'}</small>
+  const blastStages = useMemo(() => {
+    if (!cutover) return [];
+    const oldLotsList = lots.filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0);
+    const newLotsList = lots.filter((l) => l.revision === cutover.change.toRevision);
+    const openJira = (issue?.linkedIssues ?? []).filter((li) => !li.resolved);
+    const pendingDocs = documents.filter((d) => d.unavailable || d.reviewedRevision !== cutover.change.toRevision);
+
+    return [
+      {
+        step: '01 · OLD-REV STOCK',
+        title: oldLotsList.length > 0 ? `${oldLotsList[0].lot} · ${oldLotsList[0].quantity}u ${oldLotsList[0].disposition}` : `No ${cutover.change.fromRevision} stock`,
+        sub: oldLotsList.length > 0 ? `${oldLotsList[0].site} · ${cutover.change.part} Rev ${cutover.change.fromRevision}` : `Rev ${cutover.change.fromRevision} clear`,
+        tone: oldAvailableLots > 0 ? 'danger' : oldLotsList.length > 0 ? 'warning' : 'success',
+        pill: oldAvailableLots > 0 ? 'BLOCKER' : oldLotsList.length > 0 ? 'CHECK' : 'CLEAR',
+      },
+      {
+        step: '02 · TARGET SITES & BOM',
+        title: `${cutover.change.sites.join(' · ') || 'No sites'}`,
+        sub: newLotsList.length > 0 ? `${newLotsList[0].lot} (${newLotsList[0].quantity}u Rev ${cutover.change.toRevision}) staged` : `${waves.length} wave(s) tracked`,
+        tone: waves.some((w) => w.status === 'held') ? 'warning' : 'neutral',
+        pill: waves.some((w) => w.status === 'held') ? 'HELD WAVE' : 'COORDINATE',
+      },
+      {
+        step: '03 · CONFLUENCE DOCS',
+        title: documents[0] ? documents[0].title : 'No linked specs',
+        sub: documents.length > 0 ? `${documents.length} linked · Rev target ${cutover.change.toRevision}` : 'Attach SOP or test spec',
+        tone: pendingDocs.length > 0 ? 'warning' : documents.length > 0 ? 'success' : 'neutral',
+        pill: pendingDocs.length > 0 ? `${pendingDocs.length} REVIEW` : documents.length > 0 ? 'VERIFIED' : 'NONE',
+      },
+      {
+        step: '04 · JIRA RELEASE GATE',
+        title: `${issue?.key || selectedIssueKey} · Sign-Offs`,
+        sub: `${validSignoffs}/${totalRoles} signed · ${openJira.length} open dep(s)`,
+        tone: blockersCount > 0 || validSignoffs < totalRoles ? 'danger' : 'success',
+        pill: validSignoffs === totalRoles && blockersCount === 0 ? 'READY' : `${totalRoles - validSignoffs} PENDING`,
+      },
+    ];
+  }, [cutover, lots, documents, issue, waves, validSignoffs, totalRoles, blockersCount, oldAvailableLots, selectedIssueKey]);
+
+  function renderWorkspaceBody() {
+    if (!error && !state) {
+      return <p className="empty-note">Loading Jira, Confluence, and Redpanda inventory context…</p>;
+    }
+    if (!issue) return null;
+
+    return (
+      <>
+        {/* Spec Header Strip */}
+        <section className="spec-header">
+          <div className="spec-title-row">
+            <div className="spec-title-block">
+              <div className="spec-status-line">
+                <StatusBadge tone={verdictMeta.tone}>
+                  {verdictMeta.label}
+                  {blockersCount > 0 ? ` · ${blockersCount} GATE${blockersCount > 1 ? 'S' : ''}` : ''}
+                </StatusBadge>
+                {evaluation?.policyVersion && (
+                  <span className="spec-meta-note">Policy {evaluation.policyVersion}</span>
+                )}
+                {isLocalPreview() && (
+                  <span className="badge badge-brand">Interactive Preview</span>
+                )}
               </div>
-            </li>
-            <li className="item-row">
-              <span className="sev-pill sev-neutral">Active</span>
-              <div className="item-body">
-                <strong>Jira Cloud & Forge KVS Storage</strong>
-                <small>Permission-checked reads via api.asUser() and tenant-scoped storage.</small>
-              </div>
-            </li>
-            <li className="item-row">
-              <span className="sev-pill sev-neutral">Configured</span>
-              <div className="item-body">
-                <strong>Confluence Cloud, Rovo Agent, rovo:mcp & Teamwork Graph</strong>
-                <small>Fail-open source adapters block sign-off when required pages or inventory are inaccessible.</small>
-              </div>
-            </li>
-          </ul>
-        </section>
-      )}
-
-      {viewMode === 'workspace' && !error && !state && (
-        <div className="banner banner-info">Loading Jira, Confluence, and remote inventory context…</div>
-      )}
-
-      {viewMode === 'workspace' && issue && (
-        <>
-          <section className={`verdict-banner tone-${verdictMeta.tone}`}>
-            <div className="verdict-main">
-              <span className={`verdict-pill tone-${verdictMeta.tone}`}>{verdictMeta.label}</span>
-              <p>{verdictMeta.hint}</p>
+              <h1 className="spec-title">
+                {cutover ? `${cutover.change.part} · ${issue.summary}` : `${issue.key}: ${issue.summary}`}
+              </h1>
             </div>
+
             {cutover && !editing && (
-              <div className="cutover-chips">
-                <span className="chip"><strong>Part</strong> {cutover.change.part}</span>
-                <span className="chip"><strong>Rev</strong> {cutover.change.fromRevision} → {cutover.change.toRevision}</span>
-                <span className="chip"><strong>Effective</strong> {cutover.change.effectiveDate}</span>
-                <span className="chip"><strong>Sites</strong> {cutover.change.sites.join(', ')}</span>
-                <button type="button" className="btn btn-ghost-dark" onClick={() => setEditing(true)} disabled={busy}>
-                  Edit v{cutover.version}
-                </button>
+              <div className="spec-grid">
+                <div className="spec-cell">
+                  <span className="spec-cell-k">Revision Delta</span>
+                  <span className="spec-cell-v">
+                    {cutover.change.fromRevision} → {cutover.change.toRevision}
+                  </span>
+                </div>
+                <div className="spec-cell">
+                  <span className="spec-cell-k">Effective Date</span>
+                  <span className="spec-cell-v">{cutover.change.effectiveDate || 'TBD'}</span>
+                </div>
+                <div className="spec-cell">
+                  <span className="spec-cell-k">Target Plants</span>
+                  <span className="spec-cell-v">{cutover.change.sites.join(' · ') || '—'}</span>
+                </div>
+                <div className="spec-cell">
+                  <span className="spec-cell-k">Sign-Offs</span>
+                  <span className="spec-cell-v">
+                    {validSignoffs} / {totalRoles}
+                  </span>
+                </div>
+                <div className="spec-cell-action">
+                  <button
+                    type="button"
+                    className="btn btn-subtle"
+                    onClick={() => setEditing(true)}
+                    disabled={busy}
+                  >
+                    Edit v{cutover.version}
+                  </button>
+                </div>
               </div>
             )}
-          </section>
+          </div>
 
           {cutover && !editing && (
-            <>
-              <section className="kpi-grid" aria-label="Cutover metrics">
-                <div className="kpi-card">
-                  <span>Old-Rev Stock Lots</span>
-                  <strong className={oldAvailableLots > 0 ? 'text-danger' : 'text-success'}>{oldAvailableLots}</strong>
-                  <small>{lots.length} total lots tracked</small>
-                </div>
-                <div className="kpi-card">
-                  <span>Active Blockers</span>
-                  <strong className={blockersCount > 0 ? 'text-danger' : 'text-success'}>{blockersCount}</strong>
-                  <small>{reviewsCount} review items</small>
-                </div>
-                <div className="kpi-card">
-                  <span>Role Sign-Offs</span>
-                  <strong>{validSignoffs} / {totalRoles}</strong>
-                  <div className="progress-track">
-                    <div className="progress-fill" style={{ width: `${(validSignoffs / totalRoles) * 100}%` }} />
-                  </div>
-                </div>
-                <div className="kpi-card">
-                  <span>Inventory Stream</span>
-                  <strong className={state.inventoryConnected ? 'text-success' : 'text-danger'}>
-                    {state.inventoryConnected ? 'Connected' : 'Unavailable'}
-                  </strong>
-                  <small>{state.inventoryConnected ? 'Kafka → Postgres → FIT' : (state.inventoryError || 'Sign-off blocked')}</small>
-                </div>
-              </section>
-
-              <nav className="tabs" aria-label="Cutover workspace sections">
-                <button type="button" className={tab === 'overview' ? 'tab active' : 'tab'} onClick={() => setTab('overview')}>
-                  Overview & Impact ({evaluation.findings.length})
-                </button>
-                <button type="button" className={tab === 'inventory' ? 'tab active' : 'tab'} onClick={() => setTab('inventory')}>
-                  Inventory & What-If ({lots.length})
-                </button>
-                <button type="button" className={tab === 'signoffs' ? 'tab active' : 'tab'} onClick={() => setTab('signoffs')}>
-                  Plan & Sign-Offs ({validSignoffs}/{totalRoles})
-                </button>
-                <button type="button" className={tab === 'waves' ? 'tab active' : 'tab'} onClick={() => setTab('waves')}>
-                  Site Rollout ({waves.length})
-                </button>
-                <button type="button" className={tab === 'passport' ? 'tab active' : 'tab'} onClick={() => setTab('passport')}>
-                  Passport ({passports.length})
-                </button>
-              </nav>
-            </>
+            <nav className="workspace-tabs" aria-label="Cutover workspace sections">
+              <button type="button" className={`w-tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
+                Overview &amp; Trace
+              </button>
+              <button type="button" className={`w-tab ${tab === 'inventory' ? 'active' : ''}`} onClick={() => setTab('inventory')}>
+                Inventory &amp; What-If ({lots.length})
+              </button>
+              <button type="button" className={`w-tab ${tab === 'signoffs' ? 'active' : ''}`} onClick={() => setTab('signoffs')}>
+                Plan &amp; Sign-Offs ({validSignoffs}/{totalRoles})
+              </button>
+              <button type="button" className={`w-tab ${tab === 'waves' ? 'active' : ''}`} onClick={() => setTab('waves')}>
+                Site Rollout ({waves.length})
+              </button>
+              <button type="button" className={`w-tab ${tab === 'passport' ? 'active' : ''}`} onClick={() => setTab('passport')}>
+                Change Passport ({passports.length})
+              </button>
+            </nav>
           )}
+        </section>
 
+        <div className="canvas">
           {editing && (
-            <section className="card">
-              <form className="cutover-form" onSubmit={handleSave}>
-                <div className="card-head">
-                  <h2>{cutover ? 'Update Cutover Specification' : 'Configure Revision Cutover'}</h2>
-                  {cutover && (
-                    <button type="button" className="btn btn-secondary" onClick={() => { setForm(toFormState(cutover)); setEditing(false); }} disabled={busy}>
-                      Cancel
-                    </button>
-                  )}
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">{cutover ? 'Update Cutover Specification' : 'Configure Revision Cutover'}</h2>
+                {cutover && (
+                  <button
+                    type="button"
+                    className="btn btn-neutral"
+                    onClick={() => { setForm(toFormState(cutover)); setEditing(false); }}
+                    disabled={busy}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+              <form className="panel-body form-stack" onSubmit={handleSave}>
+                <div className="field-grid-2">
+                  <label className="field">
+                    <span className="field-label">Part ID</span>
+                    <input className="input mono" required value={form.part} onChange={(e) => setForm({ ...form, part: e.target.value })} placeholder="SNS-400" />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Effective Date</span>
+                    <input className="input mono" required type="date" value={form.effectiveDate} onChange={(e) => setForm({ ...form, effectiveDate: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Old Revision</span>
+                    <input className="input mono" required value={form.fromRevision} onChange={(e) => setForm({ ...form, fromRevision: e.target.value })} placeholder="A" />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">New Revision</span>
+                    <input className="input mono" required value={form.toRevision} onChange={(e) => setForm({ ...form, toRevision: e.target.value })} placeholder="B" />
+                  </label>
                 </div>
-                <div className="form-grid">
-                  <label>Part ID <input required value={form.part} onChange={(e) => setForm({ ...form, part: e.target.value })} placeholder="SNS-400" /></label>
-                  <label>Effective Date <input required type="date" value={form.effectiveDate} onChange={(e) => setForm({ ...form, effectiveDate: e.target.value })} /></label>
-                  <label>Old Revision <input required value={form.fromRevision} onChange={(e) => setForm({ ...form, fromRevision: e.target.value })} placeholder="A" /></label>
-                  <label>New Revision <input required value={form.toRevision} onChange={(e) => setForm({ ...form, toRevision: e.target.value })} placeholder="B" /></label>
-                </div>
-                <label>Affected Sites (comma-separated) <input required value={form.sites} onChange={(e) => setForm({ ...form, sites: e.target.value })} placeholder="Plant-1, Plant-2" /></label>
 
-                <div className="doc-links-section">
-                  <div className="card-head">
-                    <span>Linked Confluence / Test Instructions</span>
-                    <button type="button" className="btn btn-secondary" onClick={() => setForm((p) => ({ ...p, documentLinks: [...p.documentLinks, { id: '', title: '', reviewedRevision: '', url: '' }] }))}>
+                <label className="field">
+                  <span className="field-label">Affected Plants / Sites (comma-separated)</span>
+                  <input className="input" required value={form.sites} onChange={(e) => setForm({ ...form, sites: e.target.value })} placeholder="Plant-1, Plant-2" />
+                </label>
+
+                <div className="panel" style={{ background: 'var(--bg-subtle)' }}>
+                  <div className="panel-head">
+                    <span className="panel-title">Linked Confluence / Test Instructions</span>
+                    <button
+                      type="button"
+                      className="btn btn-neutral"
+                      onClick={() => setForm((p) => ({ ...p, documentLinks: [...p.documentLinks, { id: '', title: '', reviewedRevision: '', url: '' }] }))}
+                    >
                       + Add document
                     </button>
                   </div>
-                  {form.documentLinks.map((doc, index) => (
-                    <div className="doc-row" key={index}>
-                      <input placeholder="Page ID or URL" value={doc.id} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, id: e.target.value } : d)) }))} />
-                      <input placeholder="Document title" value={doc.title} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, title: e.target.value } : d)) }))} />
-                      <input placeholder="Reviewed rev" value={doc.reviewedRevision ?? ''} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, reviewedRevision: e.target.value } : d)) }))} />
-                      <button type="button" className="btn btn-danger-text" onClick={() => setForm((p) => ({ ...p, documentLinks: p.documentLinks.filter((_, i) => i !== index) }))}>Remove</button>
-                    </div>
-                  ))}
+                  <div className="panel-body form-stack">
+                    {form.documentLinks.length === 0 && (
+                      <span className="spec-meta-note">No linked Confluence specifications yet.</span>
+                    )}
+                    {form.documentLinks.map((doc, index) => (
+                      <div className="doc-edit-row" key={index}>
+                        <input className="input mono" placeholder="Page ID" value={doc.id} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, id: e.target.value } : d)) }))} />
+                        <input className="input" placeholder="Document title" value={doc.title} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, title: e.target.value } : d)) }))} />
+                        <input className="input mono" placeholder="Rev" value={doc.reviewedRevision ?? ''} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, reviewedRevision: e.target.value } : d)) }))} />
+                        <button type="button" className="btn btn-danger-ghost" onClick={() => setForm((p) => ({ ...p, documentLinks: p.documentLinks.filter((_, i) => i !== index) }))}>Remove</button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
-                <div className="form-actions">
-                  <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save Cutover Specification'}</button>
+                <div className="btn-row">
+                  <button type="submit" className="btn btn-primary" disabled={busy}>
+                    {busy ? 'Saving…' : 'Save Cutover Specification'}
+                  </button>
                 </div>
               </form>
             </section>
           )}
 
           {cutover && !editing && tab === 'overview' && (
-            <div className="two-col">
-              <section className="card">
-                <div className="card-head">
-                  <h2>Cutover Findings</h2>
-                  <span className="count-badge">{evaluation.findings.length}</span>
+            <>
+              {/* 4-Stage Blast Radius Trace */}
+              <section className="trace-panel" aria-label="Change blast-radius trace">
+                <div className="trace-head">
+                  <span className="panel-title">Change Blast-Radius Trace · {issue.key}</span>
+                  <span className="panel-sub" style={{ color: blockersCount > 0 ? 'var(--danger)' : 'var(--ok)' }}>
+                    {evaluation.findings.length} finding(s) · {blockersCount} blocker(s)
+                  </span>
                 </div>
-                {evaluation.findings.length === 0 ? (
-                  <p className="empty">No blockers or missing evidence detected.</p>
-                ) : (
-                  <ul className="item-list">
-                    {evaluation.findings.map((finding, index) => (
-                      <li className="item-row" key={`${finding.type}-${index}`}>
-                        <span className={`sev-pill sev-${finding.severity === 'missing-evidence' ? 'blocker' : finding.severity}`}>{finding.severity}</span>
-                        <div className="item-body">
-                          <strong>{finding.message}</strong>
-                          <small>Owner: {finding.role} · Source: {finding.source}</small>
+                <div className="trace-grid">
+                  {blastStages.map((st, idx) => (
+                    <React.Fragment key={st.step}>
+                      <div className={`trace-node tone-${st.tone}`}>
+                        <div className="trace-node-top">
+                          <span className="trace-step">{st.step}</span>
+                          <span className={`trace-pill ${st.tone}`}>{st.pill}</span>
                         </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {state.impactGraph?.nodes?.length > 0 && (
-                  <>
-                    <div className="divider" />
-                    <h3>Dependency Path ({state.impactGraph.nodes.length} nodes)</h3>
-                    <ul className="item-list">
-                      {state.impactGraph.nodes.slice(0, 6).map((node) => (
-                        <li className="item-row" key={node.id}>
-                          <span className="key-pill">{node.type}</span>
-                          <div className="item-body"><strong>{node.label}</strong></div>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
+                        <span className="trace-title">{st.title}</span>
+                        <span className="trace-sub">{st.sub}</span>
+                      </div>
+                      {idx < blastStages.length - 1 && (
+                        <div className="trace-arrow">{Icons.arrowRight}</div>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
               </section>
 
-              <section className="card">
-                <h2>Linked Jira & Confluence</h2>
-                {issue.linkedIssues.length === 0 ? (
-                  <p className="empty">No linked issues found.</p>
-                ) : (
-                  <ul className="item-list">
-                    {issue.linkedIssues.map((linked) => (
-                      <li className="item-row" key={linked.key}>
-                        <span className="key-pill">{linked.key}</span>
-                        <div className="item-body"><strong>{linked.summary}</strong><small>{linked.status}</small></div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {documents.length > 0 && (
-                  <>
-                    <div className="divider" />
-                    <h3>Confluence Documents</h3>
-                    <ul className="item-list">
-                      {documents.map((doc) => (
-                        <li className="item-row" key={doc.id}>
-                          <span className={`sev-pill ${doc.unavailable ? 'sev-blocker' : 'sev-neutral'}`}>
-                            {doc.unavailable ? 'No Access' : `Rev ${doc.reviewedRevision || '—'}`}
-                          </span>
-                          <div className="item-body">
-                            <strong>
-                              {doc.unavailable ? 'Unavailable to current user' : doc.url ? <a href={doc.url} target="_blank" rel="noreferrer">{doc.title}</a> : doc.title}
-                            </strong>
-                            <small>Doc ID: {doc.id}</small>
+              {/* 65 / 35 Split */}
+              <div className="split-grid">
+                <div className="col-stack">
+                  {/* Findings Ledger */}
+                  <section className="panel">
+                    <div className="panel-head">
+                      <h2 className="panel-title">Policy Findings &amp; Release Gates</h2>
+                      <span className="panel-sub" style={{ color: blockersCount > 0 ? 'var(--danger)' : 'var(--ink-subtle)' }}>
+                        {blockersCount} BLOCKING · {reviewsCount} REVIEW
+                      </span>
+                    </div>
+                    {evaluation.findings.length === 0 ? (
+                      <p className="empty-note">All automated release checks passed. Ready for role sign-offs.</p>
+                    ) : (
+                      evaluation.findings.map((finding, index) => {
+                        const tone = finding.severity === 'review' ? 'warning' : 'danger';
+                        const sevLabel = finding.severity === 'missing-evidence' ? 'BLOCKER' : finding.severity.toUpperCase();
+                        return (
+                          <div className="ledger-row" key={`${finding.type}-${index}`}>
+                            <div className="ledger-row-main">
+                              <div className="ledger-code-line">
+                                <StatusBadge tone={tone}>{sevLabel}</StatusBadge>
+                                <span className="ledger-code">{finding.type.toUpperCase()}</span>
+                                <span className="ledger-code">· {finding.source}</span>
+                              </div>
+                              <span className="ledger-title">{finding.message}</span>
+                              <span className="ledger-detail">Owner: {formatRole(finding.role)}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-neutral"
+                              onClick={() => setTab(finding.type.includes('stock') ? 'inventory' : 'signoffs')}
+                            >
+                              {finding.type.includes('stock') ? 'Simulate' : 'Inspect'}
+                            </button>
                           </div>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
+                        );
+                      })
+                    )}
+                  </section>
 
-                <div className="divider" />
-                <h3>Connected Context (Teamwork Graph)</h3>
-                {state.graph?.connections?.length > 0 ? (
-                  <ul className="item-list">
-                    {state.graph.connections.map((item, idx) => (
-                      <li className="item-row" key={`${item.kind}-${idx}`}>
-                        <span className="key-pill">{item.kind}</span>
-                        <div className="item-body"><strong>{item.label}</strong><small>{item.source}</small></div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="empty">{state.graph?.reason || 'No connected Teamwork Graph context available.'}</p>
-                )}
-              </section>
-            </div>
+                  {/* Live Inventory Snapshot */}
+                  <section className="panel">
+                    <div className="panel-head">
+                      <h2 className="panel-title">Live Inventory Snapshot</h2>
+                      <div className="btn-row">
+                        <span className="panel-sub">{lots.length} active lot(s) · {cutover.change.part}</span>
+                        <button type="button" className="btn btn-subtle" onClick={() => setTab('inventory')}>
+                          Manage / What-If →
+                        </button>
+                      </div>
+                    </div>
+                    {lots.length === 0 ? (
+                      <p className="empty-note">No inventory lots streamed yet for {cutover.change.part}. Open Inventory &amp; What-If to import CSV or publish a Kafka event.</p>
+                    ) : (
+                      <div className="table-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Lot ID</th>
+                              <th>Revision</th>
+                              <th>Plant / Site</th>
+                              <th>Qty</th>
+                              <th>Disposition</th>
+                              <th>Cutover Impact</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {lots.map((lot) => {
+                              const isBlocker = lot.revision === cutover.change.fromRevision && lot.quantity > 0 && lot.disposition === 'available';
+                              return (
+                                <tr key={lot.lot} className={isBlocker ? 'tr-alert' : ''}>
+                                  <td className="mono"><strong>{lot.lot}</strong></td>
+                                  <td className="mono">{lot.revision}</td>
+                                  <td>{lot.site}</td>
+                                  <td className="mono">{lot.quantity}</td>
+                                  <td className="mono">{lot.disposition.toUpperCase()}</td>
+                                  <td>
+                                    <span style={{ fontWeight: 600, color: isBlocker ? 'var(--danger)' : 'var(--ok)' }}>
+                                      {isBlocker ? `Blocks Rev ${cutover.change.toRevision}` : 'Staged / Clear'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Connected Jira / Confluence / Teamwork Graph */}
+                  <section className="panel">
+                    <div className="panel-head">
+                      <h2 className="panel-title">Connected Context (Jira, Confluence &amp; Teamwork Graph)</h2>
+                      <span className="panel-sub">
+                        {issue.linkedIssues.length} Jira · {documents.length} Docs
+                      </span>
+                    </div>
+                    {issue.linkedIssues.length === 0 && documents.length === 0 && !(state.graph?.connections?.length > 0) ? (
+                      <p className="empty-note">{state.graph?.reason || 'No linked dependencies or Confluence specs attached.'}</p>
+                    ) : (
+                      <div>
+                        {issue.linkedIssues.map((linked) => (
+                          <div className="ledger-row" key={linked.key}>
+                            <div className="ledger-row-main">
+                              <div className="ledger-code-line">
+                                <span className="badge">{linked.key}</span>
+                                <span className="ledger-title">{linked.summary}</span>
+                              </div>
+                              <span className="ledger-detail">Status: {linked.status}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {documents.map((doc) => (
+                          <div className="ledger-row" key={doc.id}>
+                            <div className="ledger-row-main">
+                              <div className="ledger-code-line">
+                                <StatusBadge tone={doc.unavailable ? 'danger' : doc.reviewedRevision === cutover.change.toRevision ? 'success' : 'warning'}>
+                                  {doc.unavailable ? 'No Access' : `Rev ${doc.reviewedRevision || '—'}`}
+                                </StatusBadge>
+                                <span className="ledger-title">
+                                  {doc.unavailable ? 'Unavailable to current user' : doc.url ? <a href={doc.url} target="_blank" rel="noreferrer">{doc.title}</a> : doc.title}
+                                </span>
+                              </div>
+                              <span className="ledger-detail mono">Confluence Doc {doc.id}</span>
+                            </div>
+                          </div>
+                        ))}
+                        {(state.graph?.connections ?? []).map((item, idx) => (
+                          <div className="ledger-row" key={`${item.kind}-${idx}`}>
+                            <div className="ledger-row-main">
+                              <div className="ledger-code-line">
+                                <span className="badge">{item.kind}</span>
+                                <span className="ledger-title">{item.label}</span>
+                              </div>
+                              <span className="ledger-detail">{item.source}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+
+                {/* Right Column: Human Approval Gate & Stamp */}
+                <div className="col-stack">
+                  <section className="panel">
+                    <div className="panel-head">
+                      <h2 className="panel-title">{Icons.shield} Human Approval Gate</h2>
+                      <span className="mono" style={{ fontWeight: 600, color: 'var(--cobalt)' }}>
+                        {validSignoffs} / {totalRoles}
+                      </span>
+                    </div>
+                    {evaluation.reviews.map((review) => {
+                      const isSigned = review.status === 'valid';
+                      const blockedMissing = review.status === 'blocked-missing-evidence';
+                      return (
+                        <div className="ledger-row" key={review.role}>
+                          <div className="ledger-row-main">
+                            <div className="ledger-code-line">
+                              <span className={`led ${isSigned ? 'led-success' : blockedMissing ? 'led-danger' : 'led-warning'}`} />
+                              <span className="ledger-title">{formatRole(review.role)}</span>
+                            </div>
+                            <span className="ledger-detail mono">
+                              {isSigned ? `Attested · ${review.fingerprint.slice(0, 14)}…` : blockedMissing ? 'Missing source evidence' : review.status}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`btn ${isSigned ? 'btn-subtle' : 'btn-neutral'}`}
+                            disabled={busy || isSigned || blockedMissing}
+                            onClick={() => handleSignoff(review)}
+                          >
+                            {isSigned ? 'Signed' : blockedMissing ? 'Blocked' : 'Sign Off'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                    <div className="gate-footer">
+                      <p className="gate-footer-note">
+                        Human release requires zero old-revision blockers and all {totalRoles} role attestations.
+                      </p>
+                      <div className="btn-row">
+                        <button type="button" className="btn btn-neutral" onClick={() => setTab('signoffs')}>
+                          Manage Tasks
+                        </button>
+                        <button type="button" className="btn btn-primary" onClick={() => setTab('inventory')}>
+                          Open What-If
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="panel">
+                    <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <span className="spec-cell-k">Change Passport Evidence Stamp</span>
+                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink)', wordBreak: 'break-all' }}>
+                        {latestPassport ? `Latest: ${latestPassport.passportId}` : `Digest seed: ${primaryStampFp}`}
+                      </span>
+                      <span className="ledger-detail">
+                        {passports.length} snapshot(s) frozen · Immutable audit dossier
+                      </span>
+                      <div className="btn-row" style={{ marginTop: 4 }}>
+                        <button type="button" className="btn btn-neutral" disabled={busy} onClick={handleCapturePassport}>
+                          Freeze Snapshot
+                        </button>
+                        <button type="button" className="btn btn-subtle" onClick={() => setTab('passport')}>
+                          View Dossier →
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </>
           )}
 
           {cutover && !editing && tab === 'inventory' && (
-            <div className="two-col">
-              <section className="card">
-                <div className="card-head">
-                  <h2>Inventory Projection ({cutover.change.part})</h2>
-                  <div className="form-actions">
-                    <button type="button" className="btn btn-secondary" onClick={() => { setShowImport((p) => !p); setShowEventForm(false); }} disabled={busy}>
+            <div className="split-even">
+              {/* Left: Live Inventory + Import CSV / Publish Kafka Event */}
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Live Inventory Projection · {cutover.change.part}</h2>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-neutral"
+                      onClick={() => { setShowImport((p) => !p); setShowEventForm(false); }}
+                      disabled={busy}
+                    >
                       {showImport ? 'Close CSV' : 'Import CSV'}
                     </button>
-                    <button type="button" className="btn btn-primary" onClick={() => { setShowEventForm((p) => !p); setShowImport(false); }} disabled={busy}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => { setShowEventForm((p) => !p); setShowImport(false); }}
+                      disabled={busy}
+                    >
                       {showEventForm ? 'Close Event' : 'Publish Kafka Event'}
                     </button>
                   </div>
                 </div>
 
                 {showImport && (
-                  <form className="subpanel" onSubmit={handleImportCsv}>
-                    <div className="card-head">
-                      <strong>CSV Baseline Import</strong>
-                      <div className="form-actions">
-                        <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Load SNS-400</button>
-                        <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Load VLV-210</button>
+                  <form className="subdrawer" onSubmit={handleImportCsv}>
+                    <div className="btn-row" style={{ justifyContent: 'space-between' }}>
+                      <span className="panel-title">CSV Baseline Import</span>
+                      <div className="btn-row">
+                        <button type="button" className="btn btn-subtle" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Sample SNS-400</button>
+                        <button type="button" className="btn btn-subtle" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Sample VLV-210</button>
                       </div>
                     </div>
-                    <textarea rows={4} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
-                    <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Importing…' : 'Upload Baseline'}</button>
+                    <textarea className="textarea" rows={4} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
+                    <div className="btn-row">
+                      <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Importing…' : 'Upload Baseline'}</button>
+                    </div>
                   </form>
                 )}
 
                 {showEventForm && (
-                  <form className="subpanel" onSubmit={handlePublishEvent}>
-                    <strong>Publish Versioned Inventory Event → Apache Kafka</strong>
-                    <div className="form-grid-3">
-                      <label>Lot <input required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} /></label>
-                      <label>Revision <input required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} /></label>
-                      <label>Site <input required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} /></label>
-                      <label>Quantity <input required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} /></label>
-                      <label>
-                        Disposition
-                        <select value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
+                  <form className="subdrawer" onSubmit={handlePublishEvent}>
+                    <span className="panel-title">Publish Versioned Inventory Event → Redpanda / Kafka</span>
+                    <div className="field-grid-3">
+                      <label className="field"><span className="field-label">Lot ID</span><input className="input mono" required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} /></label>
+                      <label className="field"><span className="field-label">Revision</span><input className="input mono" required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} /></label>
+                      <label className="field"><span className="field-label">Site</span><input className="input" required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} /></label>
+                      <label className="field"><span className="field-label">Quantity</span><input className="input mono" required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} /></label>
+                      <label className="field">
+                        <span className="field-label">Disposition</span>
+                        <select className="select mono" value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
                           <option value="available">available</option>
                           <option value="quarantined">quarantined</option>
                           <option value="consumed">consumed</option>
                           <option value="scrapped">scrapped</option>
                         </select>
                       </label>
-                      <label>Version <input required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} /></label>
+                      <label className="field"><span className="field-label">Version</span><input className="input mono" required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} /></label>
                     </div>
-                    <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Publishing…' : 'Queue Kafka Event'}</button>
+                    <div className="btn-row">
+                      <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Publishing…' : 'Queue Kafka Event'}</button>
+                    </div>
                   </form>
                 )}
 
                 {lots.length === 0 ? (
-                  <p className="empty">No inventory lots recorded for {cutover.change.part}.</p>
+                  <p className="empty-note">No inventory lots recorded for {cutover.change.part}.</p>
                 ) : (
-                  <div className="table-wrap">
-                    <table className="lot-table">
-                      <thead><tr><th>Lot</th><th>Rev</th><th>Site</th><th>Qty</th><th>Disposition</th><th>Ver</th></tr></thead>
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Lot</th>
+                          <th>Rev</th>
+                          <th>Site</th>
+                          <th>Qty</th>
+                          <th>Disposition</th>
+                          <th>Ver</th>
+                        </tr>
+                      </thead>
                       <tbody>
-                        {lots.map((lot) => (
-                          <tr key={lot.lot} className={lot.revision === cutover.change.fromRevision && lot.quantity > 0 && lot.disposition === 'available' ? 'row-alert' : ''}>
-                            <td><strong>{lot.lot}</strong></td><td>{lot.revision}</td><td>{lot.site}</td><td>{lot.quantity}</td>
-                            <td><span className={`disp-pill disp-${lot.disposition}`}>{lot.disposition}</span></td><td><code>v{lot.version}</code></td>
-                          </tr>
-                        ))}
+                        {lots.map((lot) => {
+                          const isAlert = lot.revision === cutover.change.fromRevision && lot.quantity > 0 && lot.disposition === 'available';
+                          return (
+                            <tr key={lot.lot} className={isAlert ? 'tr-alert' : ''}>
+                              <td className="mono"><strong>{lot.lot}</strong></td>
+                              <td className="mono">{lot.revision}</td>
+                              <td>{lot.site}</td>
+                              <td className="mono">{lot.quantity}</td>
+                              <td>
+                                <StatusBadge tone={isAlert ? 'danger' : lot.disposition === 'quarantined' ? 'warning' : 'success'}>
+                                  {lot.disposition}
+                                </StatusBadge>
+                              </td>
+                              <td className="mono">v{lot.version}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                 )}
               </section>
 
-              <section className="card">
-                <h2>What-If Preview (No-Write Simulation)</h2>
-                <form className="cutover-form" onSubmit={handleRunWhatIf}>
-                  <label>Simulate Lot ID <input value={simLotId} onChange={(e) => setSimLotId(e.target.value)} placeholder="LOT-101" /></label>
-                  <label>
-                    Simulated Disposition
-                    <select value={simLotDisp} onChange={(e) => setSimLotDisp(e.target.value)}>
-                      <option value="consumed">consumed (qty 0)</option>
-                      <option value="quarantined">quarantined</option>
-                      <option value="scrapped">scrapped</option>
-                    </select>
-                  </label>
-                  <label className="check-row"><input type="checkbox" checked={simResolveAllIssues} onChange={(e) => setSimResolveAllIssues(e.target.checked)} /> Assume linked Jira issues resolved</label>
-                  <label className="check-row"><input type="checkbox" checked={simReviewAllDocs} onChange={(e) => setSimReviewAllDocs(e.target.checked)} /> Assume accessible Confluence docs reviewed</label>
-                  <button type="submit" className="btn btn-secondary" disabled={busy}>Run What-If Simulation</button>
+              {/* Right: Counterfactual What-If Matrix (Frame 3 Left) */}
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">{Icons.bolt} Counterfactual What-If Matrix</h2>
+                  <StatusBadge tone="brand">Dry-Run · Non-Mutating</StatusBadge>
+                </div>
+
+                <form className="sim-controls" onSubmit={handleRunWhatIf}>
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span className="field-label">Target Lot ID</span>
+                      <input
+                        className="input mono"
+                        list="lot-suggestions"
+                        value={simLotId}
+                        onChange={(e) => setSimLotId(e.target.value)}
+                        placeholder="LOT-101"
+                      />
+                      <datalist id="lot-suggestions">
+                        {lots.map((l) => (
+                          <option key={l.lot} value={l.lot}>{l.lot} (Rev {l.revision} · {l.quantity}u)</option>
+                        ))}
+                      </datalist>
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Simulated Disposition</span>
+                      <select className="select" value={simLotDisp} onChange={(e) => setSimLotDisp(e.target.value)}>
+                        <option value="consumed">consumed (qty 0)</option>
+                        <option value="quarantined">quarantined</option>
+                        <option value="scrapped">scrapped</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="btn-row" style={{ justifyContent: 'space-between' }}>
+                    <div className="form-stack" style={{ gap: 6 }}>
+                      <label className="check-label">
+                        <input type="checkbox" checked={simResolveAllIssues} onChange={(e) => setSimResolveAllIssues(e.target.checked)} />
+                        Resolve linked Jira dependencies
+                      </label>
+                      <label className="check-label">
+                        <input type="checkbox" checked={simReviewAllDocs} onChange={(e) => setSimReviewAllDocs(e.target.checked)} />
+                        Mark accessible Confluence docs reviewed
+                      </label>
+                    </div>
+                    <button type="submit" className="btn btn-primary" disabled={busy}>
+                      {busy ? 'Simulating…' : 'Run Simulation'}
+                    </button>
+                  </div>
                 </form>
 
-                {whatIfResult && (
-                  <div className="subpanel" style={{ marginTop: 12 }}>
-                    <strong>Simulation Result (Read-Only · Cannot Sign Off)</strong>
-                    <p style={{ fontSize: 13 }}>
-                      Verdict: <code>{whatIfResult.baseVerdict}</code> → <code>{whatIfResult.simulatedVerdict}</code>
-                    </p>
-                    <p style={{ fontSize: 13 }}>
-                      Blockers: <strong>{whatIfResult.baseBlockerCount}</strong> → <strong>{whatIfResult.simulatedBlockerCount}</strong>
-                    </p>
+                {whatIfResult ? (
+                  <div className="diff-grid">
+                    <div className="diff-col">
+                      <span className="spec-cell-k">Current Baseline</span>
+                      <div>
+                        <StatusBadge tone={VERDICT_META[whatIfResult.baseVerdict]?.tone || 'neutral'}>
+                          {VERDICT_META[whatIfResult.baseVerdict]?.label || whatIfResult.baseVerdict}
+                        </StatusBadge>
+                      </div>
+                      <strong>{whatIfResult.baseBlockerCount} open blocker(s)</strong>
+                      <span className="ledger-detail">Live operational posture</span>
+                    </div>
+
+                    <div className={`diff-col ${whatIfResult.simulatedBlockerCount === 0 ? 'sim-ok' : 'sim-warn'}`}>
+                      <span className="spec-cell-k">Simulated Outcome</span>
+                      <div>
+                        <StatusBadge tone={VERDICT_META[whatIfResult.simulatedVerdict]?.tone || 'neutral'}>
+                          {VERDICT_META[whatIfResult.simulatedVerdict]?.label || whatIfResult.simulatedVerdict}
+                        </StatusBadge>
+                      </div>
+                      <strong>{whatIfResult.simulatedBlockerCount} blocker(s) remaining</strong>
+                      <span className="ledger-detail">
+                        Delta: {whatIfResult.simulatedBlockerCount - whatIfResult.baseBlockerCount} blockers
+                      </span>
+                    </div>
                   </div>
+                ) : (
+                  <p className="empty-note">
+                    Select a target lot and hypothesis above, then run simulation to compare baseline vs. counterfactual release readiness.
+                  </p>
                 )}
+
+                <div className="panel-body" style={{ paddingTop: 10, paddingBottom: 10 }}>
+                  <span className="spec-meta-note">
+                    Advisory only: What-If simulations never authorize sign-off or alter live inventory.
+                  </span>
+                </div>
               </section>
             </div>
           )}
 
           {cutover && !editing && tab === 'signoffs' && (
-            <div className="two-col">
-              <section className="card">
-                <h2>Action Plan & Role Sign-Offs</h2>
-                <ul className="role-list">
-                  {evaluation.reviews.map((review) => {
-                    const existingTask = cutover.reviewTasks?.[review.role];
-                    const blockedMissing = review.status === 'blocked-missing-evidence';
-                    return (
-                      <li className="role-card" key={review.role}>
-                        <div className="role-info">
-                          <div className="role-title">
-                            <strong>{review.role}</strong>
-                            <span className={`review-pill review-${review.status === 'blocked-missing-evidence' ? 'needs-review' : review.status}`}>{review.status}</span>
-                          </div>
-                          <small className="fp-text">Fingerprint: <code>{review.fingerprint.slice(0, 14)}…</code></small>
-                          {existingTask && <small className="task-badge">Linked Jira Task: {existingTask.key}</small>}
+            <div className="split-even">
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">{Icons.shield} Action Plan &amp; Role Sign-Offs</h2>
+                  <span className="panel-sub">{validSignoffs} / {totalRoles} Attested</span>
+                </div>
+                {evaluation.reviews.map((review) => {
+                  const existingTask = cutover.reviewTasks?.[review.role];
+                  const isSigned = review.status === 'valid';
+                  const blockedMissing = review.status === 'blocked-missing-evidence';
+                  return (
+                    <div className="ledger-row" key={review.role}>
+                      <div className="ledger-row-main">
+                        <div className="ledger-code-line">
+                          <span className={`led ${isSigned ? 'led-success' : blockedMissing ? 'led-danger' : 'led-warning'}`} />
+                          <span className="ledger-title">{formatRole(review.role)}</span>
+                          <StatusBadge tone={isSigned ? 'success' : blockedMissing ? 'danger' : 'warning'}>
+                            {review.status}
+                          </StatusBadge>
                         </div>
-                        <div className="form-actions">
-                          {!existingTask && (
-                            confirmRole === review.role ? (
-                              <>
-                                <button type="button" className="btn btn-primary" disabled={busy} onClick={() => handleCreateTask(review.role)}>Confirm</button>
-                                <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirmRole('')}>Cancel</button>
-                              </>
-                            ) : (
-                              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirmRole(review.role)}>Create task</button>
-                            )
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            disabled={busy || review.status === 'valid' || blockedMissing}
-                            onClick={() => handleSignoff(review)}
-                          >
-                            {review.status === 'valid' ? 'Signed ✓' : blockedMissing ? 'Evidence Missing' : 'Sign off'}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
+                        <span className="ledger-detail mono">Fingerprint: {review.fingerprint.slice(0, 18)}…</span>
+                        {existingTask && <span className="ledger-detail mono">Linked Jira Task: {existingTask.key}</span>}
+                      </div>
+
+                      <div className="btn-row">
+                        {!existingTask && (
+                          confirmRole === review.role ? (
+                            <>
+                              <button type="button" className="btn btn-cobalt" disabled={busy} onClick={() => handleCreateTask(review.role)}>Confirm</button>
+                              <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => setConfirmRole('')}>Cancel</button>
+                            </>
+                          ) : (
+                            <button type="button" className="btn btn-neutral" disabled={busy} onClick={() => setConfirmRole(review.role)}>Create Task</button>
+                          )
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={busy || isSigned || blockedMissing}
+                          onClick={() => handleSignoff(review)}
+                        >
+                          {isSigned ? 'Signed ✓' : blockedMissing ? 'Evidence Missing' : 'Sign Off'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </section>
 
-              <section className="card">
-                <h2>Audit Trail</h2>
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Audit Trail</h2>
+                  <span className="panel-sub">{cutover.history?.length || 0} events</span>
+                </div>
                 {cutover.history?.length > 0 ? (
-                  <ul className="timeline">
-                    {[...cutover.history].reverse().slice(0, 10).map((entry, idx) => (
-                      <li key={`${entry.at}-${idx}`}><strong>{entry.summary}</strong><small>{entry.at}</small></li>
-                    ))}
-                  </ul>
+                  [...cutover.history].reverse().slice(0, 12).map((entry, idx) => (
+                    <div className="ledger-row" key={`${entry.at}-${idx}`}>
+                      <div className="ledger-row-main">
+                        <span className="ledger-title">{entry.summary}</span>
+                        <span className="ledger-detail mono">{entry.at}</span>
+                      </div>
+                    </div>
+                  ))
                 ) : (
-                  <p className="empty">No audit events recorded yet.</p>
+                  <p className="empty-note">No audit events recorded yet.</p>
                 )}
               </section>
             </div>
           )}
 
           {cutover && !editing && tab === 'waves' && (
-            <div className="two-col">
-              <section className="card">
-                <h2>Site Rollout Waves ({waves.length})</h2>
+            <div className="split-even">
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Site Rollout Wave Schedule ({waves.length})</h2>
+                  <span className="panel-sub">{cutover.change.sites.join(' · ')}</span>
+                </div>
                 {waves.length === 0 ? (
-                  <p className="empty">No site rollout waves recorded yet.</p>
+                  <p className="empty-note">No site rollout waves recorded yet. Add a wave decision on the right.</p>
                 ) : (
-                  <ul className="item-list">
-                    {waves.map((wave) => (
-                      <li className="item-row" key={wave.site}>
-                        <span className={`sev-pill ${wave.status === 'held' ? 'sev-blocker' : 'sev-neutral'}`}>{wave.status}</span>
-                        <div className="item-body">
-                          <strong>{wave.site} {wave.targetDate ? `· Target ${wave.targetDate}` : ''}</strong>
-                          <small>{wave.note || 'No exception note'}</small>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
+                  waves.map((wave) => (
+                    <div className="ledger-row" key={wave.site}>
+                      <div className="ledger-row-main">
+                        <span className="ledger-title">{wave.site}{wave.targetDate ? ` · Target ${wave.targetDate}` : ''}</span>
+                        <span className="ledger-detail">{wave.note || 'No exception note'}</span>
+                      </div>
+                      <StatusBadge tone={wave.status === 'held' ? 'danger' : wave.status === 'completed' ? 'success' : 'warning'}>
+                        {wave.status}
+                      </StatusBadge>
+                    </div>
+                  ))
                 )}
               </section>
 
-              <section className="card">
-                <h2>Update / Hold Site Wave</h2>
-                <form className="cutover-form" onSubmit={handleSaveWave}>
-                  <label>Site <input required value={waveForm.site} onChange={(e) => setWaveForm({ ...waveForm, site: e.target.value })} placeholder="Plant-1" /></label>
-                  <label>
-                    Wave Status
-                    <select value={waveForm.status} onChange={(e) => setWaveForm({ ...waveForm, status: e.target.value })}>
-                      <option value="planned">planned</option>
-                      <option value="held">held</option>
-                      <option value="in-progress">in-progress</option>
-                      <option value="completed">completed</option>
-                    </select>
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Update / Hold Site Wave</h2>
+                </div>
+                <form className="panel-body form-stack" onSubmit={handleSaveWave}>
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span className="field-label">Plant / Site</span>
+                      <input className="input" required value={waveForm.site} onChange={(e) => setWaveForm({ ...waveForm, site: e.target.value })} placeholder="Plant-1" />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">Wave Status</span>
+                      <select className="select mono" value={waveForm.status} onChange={(e) => setWaveForm({ ...waveForm, status: e.target.value })}>
+                        <option value="planned">planned</option>
+                        <option value="held">held</option>
+                        <option value="in-progress">in-progress</option>
+                        <option value="completed">completed</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="field">
+                    <span className="field-label">Target Date</span>
+                    <input className="input mono" type="date" value={waveForm.targetDate} onChange={(e) => setWaveForm({ ...waveForm, targetDate: e.target.value })} />
                   </label>
-                  <label>Target Date <input type="date" value={waveForm.targetDate} onChange={(e) => setWaveForm({ ...waveForm, targetDate: e.target.value })} /></label>
-                  <label>Exception / Decision Note <input value={waveForm.note} onChange={(e) => setWaveForm({ ...waveForm, note: e.target.value })} placeholder="Hold until rev A stock cleared" /></label>
-                  <button type="submit" className="btn btn-primary" disabled={busy}>Save Wave Decision</button>
+                  <label className="field">
+                    <span className="field-label">Exception / Decision Note</span>
+                    <input className="input" value={waveForm.note} onChange={(e) => setWaveForm({ ...waveForm, note: e.target.value })} placeholder="Hold until Rev A stock cleared" />
+                  </label>
+                  <div className="btn-row">
+                    <button type="submit" className="btn btn-primary" disabled={busy}>Save Wave Decision</button>
+                  </div>
                 </form>
               </section>
             </div>
           )}
 
           {cutover && !editing && tab === 'passport' && (
-            <section className="card">
-              <div className="card-head">
-                <h2>Immutable Change Passports ({passports.length})</h2>
+            <div className="split-even">
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Release Evidence Passport Dossiers ({passports.length})</h2>
+                  <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
+                    Capture Immutable Passport
+                  </button>
+                </div>
+                {passports.length === 0 ? (
+                  <p className="empty-note">
+                    No Change Passport snapshots captured yet. Capture one to freeze a verifiable audit record of stock lots, policy version, sign-offs, and plant waves.
+                  </p>
+                ) : (
+                  [...passports].reverse().map((pp) => (
+                    <div key={pp.passportId} className="cert-kv-list">
+                      <div className="cert-kv" style={{ marginBottom: 4 }}>
+                        <span className="ledger-title">Passport Certificate · {pp.passportId}</span>
+                        {Icons.stamp}
+                      </div>
+                      <div className="cert-kv">
+                        <span className="cert-k">Issue / Part</span>
+                        <span className="cert-v">{issue.key} · {cutover.change.part} ({cutover.change.fromRevision} → {cutover.change.toRevision})</span>
+                      </div>
+                      <div className="cert-kv">
+                        <span className="cert-k">Captured At</span>
+                        <span className="cert-v">{pp.capturedAt}</span>
+                      </div>
+                      <div className="cert-kv">
+                        <span className="cert-k">Policy / Verdict</span>
+                        <span className="cert-v">{pp.policyVersion} · {pp.verdict} (v{pp.cutoverVersion})</span>
+                      </div>
+                      <div className="cert-kv">
+                        <span className="cert-k">Coverage</span>
+                        <span className="cert-v">{pp.findings?.length ?? 0} finding(s) · {pp.waves?.length ?? 0} wave(s)</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </section>
+
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">Plant Wave Summary</h2>
+                </div>
+                {waves.length === 0 ? (
+                  <p className="empty-note">No plant waves configured yet.</p>
+                ) : (
+                  waves.map((w) => (
+                    <div className="ledger-row" key={w.site}>
+                      <div className="ledger-row-main">
+                        <span className="ledger-title">{w.site}</span>
+                        <span className="ledger-detail">{w.note || 'Standard rollout'}</span>
+                      </div>
+                      <StatusBadge tone={w.status === 'held' ? 'warning' : 'success'}>{w.status}</StatusBadge>
+                    </div>
+                  ))
+                )}
+              </section>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  // =========================================================================
+  // COMPACT JIRA ISSUE PANEL MODE (Frame 4)
+  // =========================================================================
+  if (forgeCtx && !isProjectPage && viewMode === 'workspace') {
+    const topFinding = evaluation?.findings?.[0];
+    return (
+      <main className="issue-panel-shell">
+        {error && <div className="alert-strip alert-error" role="alert" style={{ margin: '10px 12px 0' }}>{error}</div>}
+        {toast && <div className="alert-strip alert-info" role="status" style={{ margin: '10px 12px 0' }}>{toast}</div>}
+
+        <div className="panel-header-compact">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span className="mono" style={{ fontSize: 10, fontWeight: 600, color: 'var(--ink-subtle)', letterSpacing: '0.04em' }}>
+              CHANGEMAP · {issue?.key || selectedIssueKey}
+            </span>
+            <StatusBadge tone={verdictMeta.tone}>{verdictMeta.label}</StatusBadge>
+          </div>
+          <strong style={{ fontSize: 16, fontWeight: 600, letterSpacing: '-0.02em' }}>
+            {cutover ? `${cutover.change.part} · REV ${cutover.change.fromRevision} → ${cutover.change.toRevision}` : (issue?.summary || 'Configure Cutover')}
+          </strong>
+          {cutover && (
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+              Effective {cutover.change.effectiveDate} · {cutover.change.sites.join(', ')}
+            </span>
+          )}
+        </div>
+
+        {cutover && (
+          <div className="panel-spec-bar">
+            <div className="panel-spec-cell">
+              <span className="spec-cell-k">Blockers</span>
+              <span className="spec-cell-v" style={{ color: blockersCount > 0 ? 'var(--danger)' : 'var(--ok)' }}>
+                {blockersCount} Open
+              </span>
+            </div>
+            <div className="panel-spec-cell">
+              <span className="spec-cell-k">Stock Risk</span>
+              <span className="spec-cell-v" style={{ color: oldAvailableUnits > 0 ? 'var(--warn)' : 'var(--ok)' }}>
+                {oldAvailableUnits} pcs ({cutover.change.fromRevision})
+              </span>
+            </div>
+            <div className="panel-spec-cell">
+              <span className="spec-cell-k">Sign-Offs</span>
+              <span className="spec-cell-v" style={{ color: 'var(--cobalt)' }}>
+                {validSignoffs} / {totalRoles}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="panel-compact-body">
+          {topFinding && (
+            <div className="blocker-callout">
+              <span className="mono" style={{ fontSize: 10, fontWeight: 600, color: 'var(--danger)' }}>
+                {topFinding.type.toUpperCase()} · {topFinding.source}
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 500 }}>{topFinding.message}</span>
+            </div>
+          )}
+
+          {evaluation?.reviews?.length > 0 && (
+            <div className="panel">
+              <div className="panel-head" style={{ background: 'var(--bg-subtle)', padding: '8px 12px' }}>
+                <span className="panel-title" style={{ fontSize: 10 }}>Role Attestations</span>
+              </div>
+              {evaluation.reviews.map((rl) => {
+                const ok = rl.status === 'valid';
+                return (
+                  <div className="ledger-row" key={rl.role} style={{ padding: '9px 12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <span className={`led ${ok ? 'led-success' : 'led-warning'}`} />
+                      <span style={{ fontSize: 12, fontWeight: 500 }}>{formatRole(rl.role)}</span>
+                    </div>
+                    <span className="mono" style={{ fontSize: 10.5, fontWeight: 600, color: ok ? 'var(--ok)' : 'var(--warn)' }}>
+                      {ok ? 'SIGNED' : 'PENDING'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="panel-footer-bar">
+          <button type="button" className="btn btn-neutral" onClick={() => { setEditing(true); setPanelExpanded(true); }} disabled={busy}>
+            Edit Spec
+          </button>
+          <button type="button" className="btn btn-primary" onClick={() => setPanelExpanded((p) => !p)} disabled={busy}>
+            {panelExpanded ? 'Collapse Full Controls' : 'Open Control Tower'}
+          </button>
+        </div>
+
+        {panelExpanded && renderWorkspaceBody()}
+      </main>
+    );
+  }
+
+  // =========================================================================
+  // DESKTOP CONTROL TOWER SHELL (Frames 1, 2, 3)
+  // =========================================================================
+  return (
+    <div className="tower-shell">
+      <SidebarRail
+        projectKey={projectKey}
+        viewMode={viewMode}
+        queueItems={queue.items || []}
+        selectedIssueKey={selectedIssueKey}
+        portfolioCount={portfolio?.alerts?.length}
+        health={health}
+        inventoryConnected={state?.inventoryConnected}
+        busy={busy}
+        onSelectQueue={openQueue}
+        onSelectCoordination={openCoordination}
+        onSelectHealth={openHealth}
+        onOpenWorkspace={(k) => openWorkspace(k)}
+      />
+
+      <main className="tower-main">
+        {/* Top Utility Bar */}
+        <header className="utility-bar">
+          <div className="breadcrumb">
+            <span className="crumb-proj">{projectKey}</span>
+            <span className="crumb-sep">/</span>
+            {viewMode === 'workspace' && issue ? (
+              <>
+                <span className="crumb-key">{issue.key}</span>
+                <span className="crumb-sep">—</span>
+                <span className="crumb-title">{issue.summary}</span>
+              </>
+            ) : (
+              <span className="crumb-key">
+                {viewMode === 'queue'
+                  ? 'ENGINEERING CUTOVER QUEUE'
+                  : viewMode === 'coordination'
+                    ? 'PORTFOLIO COORDINATION'
+                    : 'INTEGRATION HEALTH'}
+              </span>
+            )}
+          </div>
+
+          <div className="utility-actions">
+            {viewMode === 'queue' ? (
+              <div className="search-box">
+                {Icons.search}
+                <input
+                  className="search-input"
+                  placeholder="Filter part, site, key…"
+                  value={queueFilter}
+                  onChange={(e) => setQueueFilter(e.target.value)}
+                />
+              </div>
+            ) : (
+              <form
+                className="search-box"
+                onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput); }}
+              >
+                {Icons.search}
+                <input
+                  className="search-input"
+                  placeholder="Jump to key (e.g. PLAT-1)…"
+                  value={openKeyInput}
+                  onChange={(e) => setOpenKeyInput(e.target.value)}
+                />
+              </form>
+            )}
+
+            {viewMode === 'workspace' && cutover && !editing && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-neutral"
+                  onClick={() => { setTab('inventory'); setShowEventForm(true); setShowImport(false); }}
+                  disabled={busy}
+                >
+                  Publish Event
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-neutral"
+                  onClick={() => { setTab('inventory'); setShowImport(true); setShowEventForm(false); }}
+                  disabled={busy}
+                >
+                  Import CSV
+                </button>
                 <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
-                  Capture Immutable Passport
+                  Capture Passport
+                </button>
+              </>
+            )}
+
+            {viewMode === 'queue' && (
+              <>
+                <button type="button" className="btn btn-neutral" onClick={openQueue} disabled={busy}>
+                  {busy ? 'Syncing…' : 'Sync Stream'}
+                </button>
+                <form onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput || 'PLAT-1'); }} style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="input mono"
+                    style={{ width: 112, height: 32 }}
+                    placeholder="PLAT-1"
+                    value={openKeyInput}
+                    onChange={(e) => setOpenKeyInput(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-primary" disabled={busy}>Open Cutover</button>
+                </form>
+              </>
+            )}
+
+            {viewMode === 'workspace' && issue && (
+              <button type="button" className="btn btn-subtle" onClick={handleRefresh} disabled={busy}>
+                {busy ? 'Syncing…' : 'Sync'}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {error && <div className="alert-strip alert-error" role="alert">{error}</div>}
+        {toast && <div className="alert-strip alert-info" role="status">{toast}</div>}
+
+        {/* ============================================================
+            FRAME 2: CHANGE QUEUE & PORTFOLIO VIEW
+           ============================================================ */}
+        {viewMode === 'queue' && (
+          <>
+            <section className="spec-header" style={{ paddingBottom: 18 }}>
+              <div className="spec-title-row">
+                <div className="spec-title-block">
+                  <h1 className="spec-title">Project Cutover Queue · {projectKey}</h1>
+                  <span className="ledger-detail">
+                    Deterministic release readiness across Jira issues, Redpanda inventory events, and plant waves.
+                  </span>
+                </div>
+                <div className="spec-grid">
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">Active Cutovers</span>
+                    <span className="spec-cell-v">{queueCounts.total}</span>
+                  </div>
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">Blocked</span>
+                    <span className="spec-cell-v" style={{ color: 'var(--danger)' }}>{queueCounts.blocked}</span>
+                  </div>
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">In Review</span>
+                    <span className="spec-cell-v" style={{ color: 'var(--warn)' }}>{queueCounts.review}</span>
+                  </div>
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">Ready for Human</span>
+                    <span className="spec-cell-v" style={{ color: 'var(--ok)' }}>{queueCounts.ready}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div className="canvas">
+              <section className="panel">
+                {filteredQueueItems.length === 0 ? (
+                  <p className="empty-note">
+                    {queue.items.length === 0
+                      ? 'No cutovers configured in this project yet. Enter a Jira issue key above to configure one.'
+                      : 'No cutovers match the current filter.'}
+                  </p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Issue</th>
+                          <th>Part &amp; Summary</th>
+                          <th>Revision</th>
+                          <th>Effective</th>
+                          <th>Plants</th>
+                          <th>Verdict &amp; Gates</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredQueueItems.map((item) => {
+                          const meta = VERDICT_META[item.verdict] ?? VERDICT_META['needs-information'];
+                          return (
+                            <tr key={item.issueKey}>
+                              <td className="mono" style={{ fontWeight: 600, color: 'var(--cobalt)' }}>{item.issueKey}</td>
+                              <td>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                                  <strong>{item.part}</strong>
+                                  <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{item.summary || 'Engineering cutover record'}</span>
+                                </div>
+                              </td>
+                              <td className="mono">{item.fromRevision} → {item.toRevision}</td>
+                              <td className="mono" style={{ color: 'var(--ink-muted)' }}>{item.effectiveDate || 'TBD'}</td>
+                              <td>{(item.sites ?? []).join(', ') || '—'}</td>
+                              <td>
+                                <StatusBadge tone={meta.tone}>
+                                  {meta.label} · {item.blockerCount}
+                                </StatusBadge>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className={`btn ${item.verdict === 'blocked' ? 'btn-primary' : 'btn-neutral'}`}
+                                  onClick={() => openWorkspace(item.issueKey)}
+                                  disabled={busy}
+                                >
+                                  {item.verdict === 'blocked' ? 'Inspect' : item.verdict === 'ready-for-human-approval' ? 'Approve' : 'Open'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="panel">
+                <div className="panel-body" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span className="panel-title" style={{ color: 'var(--ok)' }}>Integration Bus · Connected</span>
+                    <span className="ledger-detail">
+                      Redpanda Serverless Kafka + Render Ingest Worker + Jira/Confluence Cloud synchronized via fail-open verification.
+                    </span>
+                  </div>
+                  <button type="button" className="btn btn-neutral" onClick={openHealth} disabled={busy}>
+                    View Diagnostics
+                  </button>
+                </div>
+              </section>
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            COORDINATION VIEW
+           ============================================================ */}
+        {viewMode === 'coordination' && portfolio && (
+          <>
+            <section className="spec-header" style={{ paddingBottom: 18 }}>
+              <div className="spec-title-row">
+                <div className="spec-title-block">
+                  <h1 className="spec-title">Portfolio Coordination · {portfolio.projectKey || projectKey}</h1>
+                  <span className="ledger-detail">
+                    Cross-change conflict detection across overlapping parts, plant sites, and 14-day rollout windows.
+                  </span>
+                </div>
+                <div className="spec-grid">
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">Coordination Alerts</span>
+                    <span className="spec-cell-v" style={{ color: portfolio.alerts.length > 0 ? 'var(--warn)' : 'var(--ok)' }}>
+                      {portfolio.alerts.length}
+                    </span>
+                  </div>
+                  <div className="spec-cell">
+                    <span className="spec-cell-k">Indexed Changes</span>
+                    <span className="spec-cell-v">{portfolio.analyzedCount}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div className="canvas">
+              {portfolio.truncated && (
+                <div className="alert-strip alert-info" style={{ margin: 0 }}>
+                  The project has more than 250 indexed changes; showing the first 250.
+                </div>
+              )}
+
+              {portfolio.alerts.length === 0 ? (
+                <section className="panel">
+                  <div className="panel-body">
+                    <strong>No potential clashes found</strong>
+                    <p className="ledger-detail" style={{ margin: '4px 0 0' }}>
+                      Visible indexed changes have no same-part, same-site rollout dates within 14 days.
+                    </p>
+                  </div>
+                </section>
+              ) : (
+                portfolio.alerts.map((alert) => (
+                  <section className="panel" key={alert.id}>
+                    <div className="panel-head">
+                      <div className="btn-row">
+                        <StatusBadge tone={alert.severity === 'high' ? 'danger' : 'warning'}>
+                          {alert.severity === 'high' ? 'Same-Day Conflict' : 'Review Together'}
+                        </StatusBadge>
+                        <strong className="mono">{alert.part} · {alert.sites.join(', ')}</strong>
+                      </div>
+                      <span className="panel-sub">
+                        {alert.kind === 'revision-collision'
+                          ? 'Different target revisions on same date'
+                          : alert.kind === 'duplicate-rollout'
+                            ? 'Possible duplicate rollout'
+                            : `Different target revisions ${alert.daysApart} days apart`}
+                      </span>
+                    </div>
+                    <div className="diff-grid">
+                      {alert.changes.map((change) => (
+                        <div className="diff-col" key={change.issueKey}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <strong className="mono" style={{ color: 'var(--cobalt)' }}>{change.issueKey}</strong>
+                            <button type="button" className="btn btn-neutral" onClick={() => openWorkspace(change.issueKey)} disabled={busy}>
+                              Open →
+                            </button>
+                          </div>
+                          <strong>{change.summary || 'Engineering change'}</strong>
+                          <span className="mono ledger-detail">
+                            Rev {change.fromRevision} → {change.toRevision} · Effective {change.effectiveDate}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                ))
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ============================================================
+            CONNECTIONS HEALTH VIEW
+           ============================================================ */}
+        {viewMode === 'health' && (
+          <>
+            <section className="spec-header" style={{ paddingBottom: 18 }}>
+              <div className="spec-title-row">
+                <div className="spec-title-block">
+                  <h1 className="spec-title">Platform Connections &amp; Health</h1>
+                  <span className="ledger-detail">Live status across Redpanda Cloud, Render compute backend, and Atlassian Forge storage.</span>
+                </div>
+                <button type="button" className="btn btn-neutral" onClick={openHealth} disabled={busy}>
+                  {busy ? 'Probing…' : 'Re-check Health'}
                 </button>
               </div>
-              {passports.length === 0 ? (
-                <p className="empty">No Change Passport snapshots captured yet. Capture one to preserve an immutable record of evidence, policy version, and waves.</p>
-              ) : (
-                <ul className="timeline">
-                  {[...passports].reverse().map((pp) => (
-                    <li key={pp.passportId}>
-                      <strong>{pp.passportId} · Verdict: {pp.verdict} (Cutover v{pp.cutoverVersion}, Policy {pp.policyVersion})</strong>
-                      <small>Captured {pp.capturedAt} · Findings: {pp.findings?.length ?? 0} · Waves: {pp.waves?.length ?? 0}</small>
-                    </li>
-                  ))}
-                </ul>
-              )}
             </section>
-          )}
-        </>
-      )}
-    </main>
+            <div className="canvas">
+              <section className="panel">
+                <div className="ledger-row">
+                  <div className="ledger-row-main">
+                    <div className="ledger-code-line">
+                      <StatusBadge tone={health?.remoteInventory?.ok ? 'success' : 'danger'}>
+                        {health?.remoteInventory?.ok ? 'Online' : 'Offline'}
+                      </StatusBadge>
+                      <span className="ledger-title">Forge Remote Inventory API (Kafka + PostgreSQL + Redis)</span>
+                    </div>
+                    <span className="ledger-detail mono">{health?.remoteInventory?.message || 'Checking remote endpoint…'}</span>
+                  </div>
+                </div>
+                <div className="ledger-row">
+                  <div className="ledger-row-main">
+                    <div className="ledger-code-line">
+                      <StatusBadge tone="success">Active</StatusBadge>
+                      <span className="ledger-title">Jira Cloud &amp; Forge KVS Storage</span>
+                    </div>
+                    <span className="ledger-detail">Permission-checked reads via api.asUser() and tenant-scoped KVS storage.</span>
+                  </div>
+                </div>
+                <div className="ledger-row">
+                  <div className="ledger-row-main">
+                    <div className="ledger-code-line">
+                      <StatusBadge tone="brand">Configured</StatusBadge>
+                      <span className="ledger-title">Confluence Cloud, Rovo Agent &amp; Teamwork Graph</span>
+                    </div>
+                    <span className="ledger-detail">Fail-open source adapters block release sign-off whenever required evidence is inaccessible.</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </>
+        )}
+
+        {viewMode === 'workspace' && renderWorkspaceBody()}
+      </main>
+    </div>
   );
 }
