@@ -1,6 +1,7 @@
 import api, { invokeRemote, route } from '@forge/api';
-import { kvs } from '@forge/kvs';
+import { kvs, WhereConditions } from '@forge/kvs';
 import Resolver from '@forge/resolver';
+import { createChangeIndex } from './change-index.js';
 import { createCutoverService } from './cutover-service.js';
 import { createRovoActions } from './rovo-actions.js';
 import { createTeamworkGraphClient } from './teamwork-graph.js';
@@ -154,6 +155,27 @@ const fetchGraphContext = createTeamworkGraphClient({
   requestGraph: (query, variables) => api.asUser().requestGraph(query, variables),
 });
 
+const changeIndex = createChangeIndex({
+  storage: kvs,
+  queryByPrefix: (prefix, { cursor, limit }) => {
+    let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(limit);
+    if (cursor) q = q.cursor(cursor);
+    return q.getMany();
+  },
+  filterVisibleIssues: async (issueKeys) => {
+    if (issueKeys.length === 0) return [];
+    const jql = `key in (${issueKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})`;
+    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jql, fields: ['key'], maxResults: issueKeys.length }),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.issues ?? []).map((item) => item.key);
+  },
+});
+
 const service = createCutoverService({
   storage: kvs,
   fetchIssue,
@@ -161,19 +183,69 @@ const service = createCutoverService({
   createJiraReviewTask,
   inventoryClient,
   fetchGraphContext,
+  onIndexChange: (entry) => changeIndex.upsertEntry(entry),
 });
 
-resolver.define('getIssue', async ({ context }) => {
-  const state = await service.loadCutoverState(context);
+function contextWithIssue(context, payload) {
+  const issueKey = context?.extension?.issue?.key ?? (typeof payload?.issueKey === 'string' ? payload.issueKey.trim() : '');
+  if (!issueKey) return context;
+  return {
+    ...context,
+    extension: {
+      ...(context?.extension ?? {}),
+      issue: { key: issueKey },
+    },
+  };
+}
+
+resolver.define('getIssue', async ({ context, payload }) => {
+  const state = await service.loadCutoverState(contextWithIssue(context, payload));
   return state.issue;
 });
 
-resolver.define('getCutoverState', ({ context }) => service.loadCutoverState(context));
-resolver.define('saveCutover', ({ context, payload }) => service.saveCutover(context, payload));
-resolver.define('recordSignoff', ({ context, payload }) => service.submitSignoff(context, payload));
-resolver.define('importInventoryCsv', ({ context, payload }) => service.importInventoryCsv(context, payload));
-resolver.define('publishInventoryEvent', ({ context, payload }) => service.publishInventoryEvent(context, payload));
-resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(context, payload));
+resolver.define('listChangeQueue', async ({ context, payload }) => {
+  const installationId = context?.installContext ?? context?.cloudId;
+  const projectKey = context?.extension?.project?.key ?? (typeof payload?.projectKey === 'string' ? payload.projectKey.trim() : '');
+  if (!installationId || !projectKey) {
+    throw new Error('Open ChangeMap from a Jira project to view the Change Queue');
+  }
+  return changeIndex.listQueue({
+    installationId,
+    projectKey,
+    cursor: payload?.cursor,
+    limit: payload?.limit ?? 25,
+  });
+});
+
+resolver.define('getConnectionsHealth', async ({ context }) => {
+  let remoteOk = false;
+  let remoteMessage = '';
+  try {
+    const res = await invokeRemote('changemap-ingest', {
+      path: '/health',
+      method: 'GET',
+      headers: { 'bypass-tunnel-reminder': 'true' },
+    });
+    remoteOk = res.ok;
+    remoteMessage = res.ok ? 'Connected (FIT remote)' : `HTTP ${res.status}`;
+  } catch (error) {
+    remoteMessage = error?.message || 'Remote unreachable';
+  }
+  return {
+    siteUrl: context?.siteUrl ?? '',
+    remoteInventory: { ok: remoteOk, message: remoteMessage },
+  };
+});
+
+resolver.define('getCutoverState', ({ context, payload }) => service.loadCutoverState(contextWithIssue(context, payload)));
+resolver.define('saveCutover', ({ context, payload }) => service.saveCutover(contextWithIssue(context, payload), payload));
+resolver.define('recordSignoff', ({ context, payload }) => service.submitSignoff(contextWithIssue(context, payload), payload));
+resolver.define('importInventoryCsv', ({ context, payload }) => service.importInventoryCsv(contextWithIssue(context, payload), payload));
+resolver.define('publishInventoryEvent', ({ context, payload }) => service.publishInventoryEvent(contextWithIssue(context, payload), payload));
+resolver.define('runWhatIf', ({ context, payload }) => service.runWhatIf(contextWithIssue(context, payload), payload?.mutations ?? payload));
+resolver.define('saveWave', ({ context, payload }) => service.saveWave(contextWithIssue(context, payload), payload));
+resolver.define('capturePassport', ({ context, payload }) => service.capturePassport(contextWithIssue(context, payload)));
+resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(contextWithIssue(context, payload), payload));
 
 export const handler = resolver.getDefinitions();
 

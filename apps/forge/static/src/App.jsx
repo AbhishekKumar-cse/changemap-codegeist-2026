@@ -1,154 +1,17 @@
 import React, { useEffect, useState } from 'react';
+import { getForgeContext, invokeBridge, isLocalPreview } from './preview-bridge.js';
 
 const VERDICT_META = {
-  'needs-information': { label: 'Needs information', tone: 'neutral', hint: 'Configure part, revisions, effective date, and sites to evaluate cutover.' },
+  'needs-information': { label: 'Needs information', tone: 'neutral', hint: 'Required source evidence is missing or cutover is unconfigured.' },
   blocked: { label: 'Blocked', tone: 'danger', hint: 'Resolve old-revision available stock or open Jira blockers before approval.' },
   'review-in-progress': { label: 'Review in progress', tone: 'warning', hint: 'No blockers remain; waiting on role sign-offs or document reviews.' },
   'ready-for-human-approval': { label: 'Ready for human approval', tone: 'success', hint: 'All evidence checks and role sign-offs are current. Human release decision required.' },
 };
 
 const SAMPLE_CSVS = {
-  'SNS-400': 'part,revision,lot,site,quantity,disposition\nSNS-400,A,LOT-101,Plant-1,12,available\nSNS-400,B,LOT-102,Plant-1,50,available',
+  'SNS-400': 'part,revision,lot,site,quantity,disposition\nSNS-400,A,LOT-101,Plant-1,12,available\nSNS-400,B,LOT-102,Plant-2,50,available',
   'VLV-210': 'part,revision,lot,site,quantity,disposition\nVLV-210,R1,LOT-21,Plant-1,8,available\nVLV-210,R2,LOT-22,Plant-2,20,available',
 };
-
-function computePreviewEvaluation(cutover, lots, linkedIssues, documents, signoffs) {
-  if (!cutover) return { verdict: 'needs-information', findings: [], reviews: [] };
-  const findings = [];
-  const sites = new Set(cutover.change.sites);
-  for (const lot of lots) {
-    if (lot.part === cutover.change.part && lot.revision === cutover.change.fromRevision && sites.has(lot.site) && lot.quantity > 0) {
-      if (lot.disposition === 'available') {
-        findings.push({ type: 'old-revision-stock', severity: 'blocker', role: 'production', source: `lot:${lot.lot}`, message: `${lot.quantity} units of revision ${lot.revision} remain at ${lot.site}` });
-      } else if (lot.disposition === 'quarantined') {
-        findings.push({ type: 'quarantined-old-stock', severity: 'review', role: 'production', source: `lot:${lot.lot}`, message: `${lot.quantity} units of revision ${lot.revision} are quarantined at ${lot.site}; confirm disposition` });
-      }
-    }
-  }
-  for (const issue of linkedIssues) {
-    if (!issue.resolved) findings.push({ type: 'open-work', severity: 'blocker', role: 'quality', source: issue.key, message: `${issue.key} is unresolved` });
-  }
-  for (const doc of documents) {
-    if (doc.reviewedRevision !== cutover.change.toRevision) {
-      findings.push({ type: 'document-review', severity: 'review', role: 'documentation', source: doc.id, message: `${doc.title} needs review for revision ${cutover.change.toRevision}` });
-    }
-  }
-  const fpSeed = `${cutover.change.part}:${cutover.change.fromRevision}:${cutover.change.toRevision}:${cutover.change.effectiveDate}:${lots.map((l) => `${l.lot}:${l.disposition}:${l.version}`).join(',')}`;
-  const reviews = ['production', 'quality', 'documentation'].map((role) => {
-    const fp = `${role}-${fpSeed.slice(0, 12)}`;
-    const match = signoffs.find((s) => s.role === role);
-    return {
-      role,
-      fingerprint: fp,
-      status: !match ? 'missing' : match.fingerprint === fp ? 'valid' : 'needs-review',
-    };
-  });
-  const verdict = findings.some((f) => f.severity === 'blocker')
-    ? 'blocked'
-    : reviews.some((r) => r.status !== 'valid') || findings.length > 0
-      ? 'review-in-progress'
-      : 'ready-for-human-approval';
-  return { verdict, findings, reviews };
-}
-
-let previewStore = {
-  issue: {
-    key: 'PLAT-1',
-    summary: 'Sensor Assembly Rev A → Rev B Cutover',
-    status: 'In Progress',
-    type: 'Engineering Change',
-    linkedIssues: [
-      { key: 'PLAT-2', summary: 'Calibration drift on rev A sensor', status: 'Open', resolved: false },
-      { key: 'PLAT-3', summary: 'Update fixture CAD drawing', status: 'Done', resolved: true },
-    ],
-  },
-  cutover: {
-    version: 1,
-    change: { part: 'SNS-400', fromRevision: 'A', toRevision: 'B', effectiveDate: '2026-12-20', sites: ['Plant-1'] },
-    documentLinks: [{ id: '1042', title: 'Assembly & Test SOP', reviewedRevision: 'A' }],
-    signoffs: [{ role: 'production', fingerprint: 'stale-fp', signedAt: '2026-12-01T10:00:00Z' }],
-    reviewTasks: {},
-    history: [
-      { at: '2026-12-01T10:00:00Z', summary: 'production sign-off recorded' },
-      { at: '2026-12-01T09:45:00Z', summary: 'Configured SNS-400 (A -> B)' },
-    ],
-  },
-  lots: [
-    { part: 'SNS-400', lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: 12, disposition: 'available', version: 0 },
-    { part: 'SNS-400', lot: 'LOT-102', revision: 'B', site: 'Plant-1', quantity: 50, disposition: 'available', version: 0 },
-  ],
-  documents: [{ id: '1042', title: 'Assembly & Test SOP', reviewedRevision: 'A', url: 'https://one-atlas-eati.atlassian.net/wiki' }],
-  graph: {
-    available: true,
-    reason: '',
-    connections: [
-      { kind: 'owner', label: 'Abhishek Kumar', source: 'Teamwork Graph' },
-      { kind: 'project', label: 'Platform Manufacturing', source: 'Teamwork Graph' },
-    ],
-  },
-  inventoryConnected: true,
-  inventoryError: '',
-};
-
-async function invokeBridge(fn, payload) {
-  if (import.meta.env.DEV && window.parent === window) {
-    const now = new Date().toISOString();
-    if (fn === 'saveCutover') {
-      const nextCutover = {
-        ...previewStore.cutover,
-        version: (previewStore.cutover?.version ?? 0) + 1,
-        change: {
-          part: payload.part,
-          fromRevision: payload.fromRevision,
-          toRevision: payload.toRevision,
-          effectiveDate: payload.effectiveDate,
-          sites: payload.sites,
-        },
-        documentLinks: payload.documentLinks ?? [],
-        history: [...(previewStore.cutover?.history ?? []), { at: now, summary: `Updated ${payload.part} (${payload.fromRevision} -> ${payload.toRevision})` }],
-      };
-      previewStore = { ...previewStore, cutover: nextCutover, documents: payload.documentLinks ?? [] };
-    } else if (fn === 'recordSignoff') {
-      const rest = (previewStore.cutover.signoffs ?? []).filter((s) => s.role !== payload.role);
-      previewStore = {
-        ...previewStore,
-        cutover: {
-          ...previewStore.cutover,
-          signoffs: [...rest, { role: payload.role, fingerprint: payload.fingerprint, signedAt: now }],
-          history: [...previewStore.cutover.history, { at: now, summary: `${payload.role} sign-off recorded` }],
-        },
-      };
-    } else if (fn === 'importInventoryCsv') {
-      const lines = payload.csv.trim().split(/\r?\n/).slice(1).filter(Boolean);
-      const parsed = lines.map((line) => {
-        const [part, revision, lot, site, quantity, disposition] = line.split(',').map((s) => s.trim());
-        return { part, revision, lot, site, quantity: Number(quantity), disposition, version: 0 };
-      });
-      previewStore = { ...previewStore, lots: parsed };
-    } else if (fn === 'publishInventoryEvent') {
-      const rest = previewStore.lots.filter((l) => l.lot !== payload.lot);
-      previewStore = {
-        ...previewStore,
-        lots: [...rest, { part: payload.part, lot: payload.lot, revision: payload.revision, site: payload.site, quantity: payload.quantity, disposition: payload.disposition, version: payload.version }],
-      };
-    } else if (fn === 'createReviewTask') {
-      const num = 10 + Object.keys(previewStore.cutover.reviewTasks ?? {}).length;
-      const taskKey = `PLAT-${num}`;
-      previewStore = {
-        ...previewStore,
-        cutover: {
-          ...previewStore.cutover,
-          reviewTasks: { ...(previewStore.cutover.reviewTasks ?? {}), [payload.role]: { key: taskKey } },
-          history: [...previewStore.cutover.history, { at: now, summary: `Created ${payload.role} review task ${taskKey}` }],
-        },
-      };
-    }
-    const evaluation = computePreviewEvaluation(previewStore.cutover, previewStore.lots, previewStore.issue.linkedIssues, previewStore.documents, previewStore.cutover?.signoffs ?? []);
-    return { ...previewStore, evaluation };
-  }
-  const { invoke } = await import('@forge/bridge');
-  return invoke(fn, payload);
-}
 
 function toFormState(cutover) {
   if (!cutover) {
@@ -165,6 +28,13 @@ function toFormState(cutover) {
 }
 
 export default function App() {
+  const [forgeCtx, setForgeCtx] = useState(null);
+  const [viewMode, setViewMode] = useState('loading'); // queue | health | workspace
+  const [queue, setQueue] = useState({ projectKey: '', items: [], nextCursor: null });
+  const [health, setHealth] = useState(null);
+  const [selectedIssueKey, setSelectedIssueKey] = useState('');
+  const [openKeyInput, setOpenKeyInput] = useState('');
+
   const [state, setState] = useState(null);
   const [tab, setTab] = useState('overview');
   const [form, setForm] = useState(() => toFormState(null));
@@ -172,6 +42,14 @@ export default function App() {
   const [showImport, setShowImport] = useState(false);
   const [showEventForm, setShowEventForm] = useState(false);
   const [eventForm, setEventForm] = useState({ lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: '0', disposition: 'consumed', version: '1' });
+
+  const [whatIfResult, setWhatIfResult] = useState(null);
+  const [simLotId, setSimLotId] = useState('LOT-101');
+  const [simLotDisp, setSimLotDisp] = useState('consumed');
+  const [simResolveAllIssues, setSimResolveAllIssues] = useState(true);
+  const [simReviewAllDocs, setSimReviewAllDocs] = useState(true);
+
+  const [waveForm, setWaveForm] = useState({ site: 'Plant-1', status: 'held', targetDate: '', note: '' });
   const [confirmRole, setConfirmRole] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -180,16 +58,30 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    invokeBridge('getCutoverState')
-      .then((result) => {
+    async function init() {
+      try {
+        const ctx = await getForgeContext();
         if (!active) return;
-        setState(result);
-        setForm(toFormState(result.cutover));
-        setEditing(!result.cutover);
-      })
-      .catch((reason) => {
-        if (active) setError(reason.message ?? 'Unable to load cutover state');
-      });
+        setForgeCtx(ctx);
+        if (ctx?.moduleKey === 'changemap-project-page') {
+          setViewMode('queue');
+          const q = await invokeBridge('listChangeQueue', { projectKey: ctx.extension?.project?.key });
+          if (active) setQueue(q);
+        } else {
+          const ik = ctx?.extension?.issue?.key || '';
+          setSelectedIssueKey(ik);
+          setViewMode('workspace');
+          const res = await invokeBridge('getCutoverState', { issueKey: ik });
+          if (!active) return;
+          setState(res);
+          setForm(toFormState(res.cutover));
+          setEditing(!res.cutover);
+        }
+      } catch (reason) {
+        if (active) setError(reason.message ?? 'Unable to initialize ChangeMap');
+      }
+    }
+    init();
     return () => { active = false; };
   }, []);
 
@@ -198,12 +90,62 @@ export default function App() {
     setTimeout(() => setToast(''), 4000);
   }
 
+  async function openWorkspace(issueKey) {
+    const clean = issueKey.trim().toUpperCase();
+    if (!clean) return;
+    setBusy(true);
+    setError('');
+    setWhatIfResult(null);
+    try {
+      const res = await invokeBridge('getCutoverState', { issueKey: clean });
+      setSelectedIssueKey(clean);
+      setState(res);
+      setForm(toFormState(res.cutover));
+      setEditing(!res.cutover);
+      setViewMode('workspace');
+      setTab('overview');
+    } catch (reason) {
+      setError(reason.message ?? `Could not open ${clean}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openQueue() {
+    setBusy(true);
+    setError('');
+    try {
+      const q = await invokeBridge('listChangeQueue', { projectKey: forgeCtx?.extension?.project?.key || 'PLAT' });
+      setQueue(q);
+      setViewMode('queue');
+    } catch (reason) {
+      setError(reason.message ?? 'Could not load Change Queue');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openHealth() {
+    setBusy(true);
+    setError('');
+    try {
+      const h = await invokeBridge('getConnectionsHealth');
+      setHealth(h);
+      setViewMode('health');
+    } catch (reason) {
+      setError(reason.message ?? 'Could not check connections');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSave(event) {
     event.preventDefault();
     setBusy(true);
     setError('');
     try {
       const next = await invokeBridge('saveCutover', {
+        issueKey: selectedIssueKey,
         part: form.part,
         fromRevision: form.fromRevision,
         toRevision: form.toRevision,
@@ -226,7 +168,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invokeBridge('recordSignoff', { role: review.role, fingerprint: review.fingerprint });
+      const next = await invokeBridge('recordSignoff', { issueKey: selectedIssueKey, role: review.role, fingerprint: review.fingerprint });
       setState(next);
       flashToast(`Recorded ${review.role} sign-off`);
     } catch (reason) {
@@ -241,7 +183,7 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
-      const next = await invokeBridge('importInventoryCsv', { csv: csvText });
+      const next = await invokeBridge('importInventoryCsv', { issueKey: selectedIssueKey, csv: csvText });
       setState(next);
       setShowImport(false);
       flashToast('Baseline CSV imported to PostgreSQL');
@@ -253,10 +195,11 @@ export default function App() {
   }
 
   async function handleRefresh() {
+    if (!selectedIssueKey) return openQueue();
     setBusy(true);
     setError('');
     try {
-      const next = await invokeBridge('getCutoverState');
+      const next = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
       setState(next);
       flashToast('Synced latest evidence');
     } catch (reason) {
@@ -273,6 +216,7 @@ export default function App() {
     setError('');
     try {
       await invokeBridge('publishInventoryEvent', {
+        issueKey: selectedIssueKey,
         eventId: `evt-${Date.now()}`,
         part: cutover.change.part,
         lot: eventForm.lot.trim(),
@@ -283,7 +227,7 @@ export default function App() {
         version: Number(eventForm.version),
       });
       await new Promise((resolve) => setTimeout(resolve, 450));
-      const refreshed = await invokeBridge('getCutoverState');
+      const refreshed = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
       setState(refreshed);
       setShowEventForm(false);
       flashToast(`Kafka event projected for ${eventForm.lot} (v${eventForm.version})`);
@@ -294,11 +238,60 @@ export default function App() {
     }
   }
 
+  async function handleRunWhatIf(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const mutations = {
+        lotUpdates: simLotId ? [{ lot: simLotId, disposition: simLotDisp, quantity: simLotDisp === 'consumed' ? 0 : undefined }] : [],
+        resolvedIssueKeys: simResolveAllIssues ? (issue?.linkedIssues ?? []).map((i) => i.key) : [],
+        reviewedDocIds: simReviewAllDocs ? (documents ?? []).map((d) => d.id) : [],
+      };
+      const sim = await invokeBridge('runWhatIf', { issueKey: selectedIssueKey, mutations });
+      setWhatIfResult(sim);
+      flashToast('What-if simulation complete (no data modified)');
+    } catch (reason) {
+      setError(reason.message ?? 'What-if simulation failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveWave(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invokeBridge('saveWave', { issueKey: selectedIssueKey, ...waveForm });
+      setState(next);
+      flashToast(`Updated rollout wave for ${waveForm.site} (${waveForm.status})`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not save rollout wave');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCapturePassport() {
+    setBusy(true);
+    setError('');
+    try {
+      const next = await invokeBridge('capturePassport', { issueKey: selectedIssueKey });
+      setState(next);
+      flashToast('Captured immutable Change Passport snapshot');
+    } catch (reason) {
+      setError(reason.message ?? 'Could not capture Passport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCreateTask(role) {
     setBusy(true);
     setError('');
     try {
-      const next = await invokeBridge('createReviewTask', { role, confirm: true });
+      const next = await invokeBridge('createReviewTask', { issueKey: selectedIssueKey, role, confirm: true });
       setState(next);
       setConfirmRole('');
       flashToast(`Created Jira review task for ${role}`);
@@ -309,26 +302,13 @@ export default function App() {
     }
   }
 
-  function addDocumentRow() {
-    setForm((prev) => ({ ...prev, documentLinks: [...prev.documentLinks, { id: '', title: '', reviewedRevision: '', url: '' }] }));
-  }
-
-  function updateDocumentRow(index, field, value) {
-    setForm((prev) => ({
-      ...prev,
-      documentLinks: prev.documentLinks.map((doc, idx) => (idx === index ? { ...doc, [field]: value } : doc)),
-    }));
-  }
-
-  function removeDocumentRow(index) {
-    setForm((prev) => ({ ...prev, documentLinks: prev.documentLinks.filter((_, idx) => idx !== index) }));
-  }
-
   const issue = state?.issue;
   const cutover = state?.cutover;
   const evaluation = state?.evaluation;
   const lots = state?.lots ?? [];
   const documents = state?.documents ?? [];
+  const waves = cutover?.waves ?? [];
+  const passports = cutover?.passports ?? [];
   const verdictMeta = VERDICT_META[evaluation?.verdict] ?? VERDICT_META['needs-information'];
 
   const blockersCount = (evaluation?.findings ?? []).filter((f) => f.severity === 'blocker').length;
@@ -344,13 +324,29 @@ export default function App() {
       <header className="topbar">
         <div>
           <span className="eyebrow">CHANGEMAP · REVISION CUTOVER CONTROL</span>
-          <h1>{issue ? `${issue.key}: ${issue.summary}` : 'ChangeMap'}</h1>
+          <h1>
+            {viewMode === 'queue'
+              ? `Project Change Queue (${queue.projectKey || 'Jira'})`
+              : viewMode === 'health'
+                ? 'Connections & Health'
+                : issue
+                  ? `${issue.key}: ${issue.summary}`
+                  : 'ChangeMap'}
+          </h1>
         </div>
         <div className="topbar-actions">
-          {import.meta.env.DEV && window.parent === window && (
-            <span className="preview-pill">Local Interactive Preview</span>
+          {isLocalPreview() && <span className="preview-pill">Local Interactive Preview</span>}
+          {forgeCtx?.moduleKey === 'changemap-project-page' && (
+            <>
+              <button type="button" className={viewMode === 'queue' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openQueue} disabled={busy}>
+                Change Queue
+              </button>
+              <button type="button" className={viewMode === 'health' ? 'btn btn-primary' : 'btn btn-secondary'} onClick={openHealth} disabled={busy}>
+                Connections
+              </button>
+            </>
           )}
-          {issue && (
+          {viewMode === 'workspace' && issue && (
             <button type="button" className="btn btn-secondary" onClick={handleRefresh} disabled={busy}>
               {busy ? 'Syncing…' : 'Sync Evidence'}
             </button>
@@ -360,9 +356,102 @@ export default function App() {
 
       {error && <div className="banner banner-error" role="alert">{error}</div>}
       {toast && <div className="banner banner-info" role="status">{toast}</div>}
-      {!error && !state && <div className="banner banner-info">Loading Jira, Confluence, and remote inventory context…</div>}
 
-      {issue && (
+      {viewMode === 'queue' && (
+        <section className="card">
+          <div className="card-head">
+            <h2>Active Engineering Changes ({queue.items.length})</h2>
+            <form
+              className="form-actions"
+              onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput); }}
+            >
+              <input
+                placeholder="Open Jira key (e.g. PLAT-1)"
+                value={openKeyInput}
+                onChange={(e) => setOpenKeyInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary" disabled={busy}>Open Issue</button>
+            </form>
+          </div>
+          {queue.items.length === 0 ? (
+            <p className="empty">No cutovers configured in this project yet. Open any Jira issue key above to configure one.</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="lot-table">
+                <thead>
+                  <tr>
+                    <th>Issue</th>
+                    <th>Part</th>
+                    <th>Revision</th>
+                    <th>Effective</th>
+                    <th>Sites</th>
+                    <th>Verdict</th>
+                    <th>Blockers</th>
+                    <th>Open Reviews</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {queue.items.map((item) => (
+                    <tr key={item.issueKey}>
+                      <td><strong>{item.issueKey}</strong></td>
+                      <td>{item.part}</td>
+                      <td>{item.fromRevision} → {item.toRevision}</td>
+                      <td>{item.effectiveDate}</td>
+                      <td>{(item.sites ?? []).join(', ')}</td>
+                      <td><span className={`verdict-pill tone-${VERDICT_META[item.verdict]?.tone || 'neutral'}`}>{VERDICT_META[item.verdict]?.label || item.verdict}</span></td>
+                      <td>{item.blockerCount}</td>
+                      <td>{item.openReviews}</td>
+                      <td>
+                        <button type="button" className="btn btn-secondary" onClick={() => openWorkspace(item.issueKey)} disabled={busy}>
+                          Workspace →
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {viewMode === 'health' && (
+        <section className="card">
+          <h2>Platform Connections & Health</h2>
+          <ul className="item-list">
+            <li className="item-row">
+              <span className={`sev-pill ${health?.remoteInventory?.ok ? 'sev-neutral' : 'sev-blocker'}`}>
+                {health?.remoteInventory?.ok ? 'Online' : 'Offline'}
+              </span>
+              <div className="item-body">
+                <strong>Forge Remote Inventory API (Kafka + PostgreSQL + Redis)</strong>
+                <small>{health?.remoteInventory?.message || 'Checking…'}</small>
+              </div>
+            </li>
+            <li className="item-row">
+              <span className="sev-pill sev-neutral">Active</span>
+              <div className="item-body">
+                <strong>Jira Cloud & Forge KVS Storage</strong>
+                <small>Permission-checked reads via api.asUser() and tenant-scoped storage.</small>
+              </div>
+            </li>
+            <li className="item-row">
+              <span className="sev-pill sev-neutral">Configured</span>
+              <div className="item-body">
+                <strong>Confluence Cloud, Rovo Agent, rovo:mcp & Teamwork Graph</strong>
+                <small>Fail-open source adapters block sign-off when required pages or inventory are inaccessible.</small>
+              </div>
+            </li>
+          </ul>
+        </section>
+      )}
+
+      {viewMode === 'workspace' && !error && !state && (
+        <div className="banner banner-info">Loading Jira, Confluence, and remote inventory context…</div>
+      )}
+
+      {viewMode === 'workspace' && issue && (
         <>
           <section className={`verdict-banner tone-${verdictMeta.tone}`}>
             <div className="verdict-main">
@@ -404,44 +493,28 @@ export default function App() {
                 </div>
                 <div className="kpi-card">
                   <span>Inventory Stream</span>
-                  <strong className={state.inventoryConnected ? 'text-success' : 'text-warn'}>
-                    {state.inventoryConnected ? 'Connected' : 'Offline'}
+                  <strong className={state.inventoryConnected ? 'text-success' : 'text-danger'}>
+                    {state.inventoryConnected ? 'Connected' : 'Unavailable'}
                   </strong>
-                  <small>{state.inventoryConnected ? 'Kafka → Postgres → FIT' : (state.inventoryError || 'Remote unavailable')}</small>
+                  <small>{state.inventoryConnected ? 'Kafka → Postgres → FIT' : (state.inventoryError || 'Sign-off blocked')}</small>
                 </div>
               </section>
 
-              <section className="pipeline-strip" aria-label="Change propagation chain">
-                <div className={`pipe-step ${state.inventoryConnected ? 'done' : 'warn'}`}>
-                  <span>1. Inventory Stream</span>
-                  <small>{lots.length} lots in Postgres</small>
-                </div>
-                <div className="pipe-arrow">→</div>
-                <div className={`pipe-step ${blockersCount === 0 ? 'done' : 'blocked'}`}>
-                  <span>2. Evidence Check</span>
-                  <small>{blockersCount} blockers · {reviewsCount} reviews</small>
-                </div>
-                <div className="pipe-arrow">→</div>
-                <div className="pipe-step done">
-                  <span>3. Role Fingerprints</span>
-                  <small>SHA-256 bound to v{cutover.version}</small>
-                </div>
-                <div className="pipe-arrow">→</div>
-                <div className={`pipe-step ${validSignoffs === totalRoles ? 'done' : 'pending'}`}>
-                  <span>4. Human Sign-Offs</span>
-                  <small>{validSignoffs}/{totalRoles} valid</small>
-                </div>
-              </section>
-
-              <nav className="tabs" aria-label="Cutover sections">
+              <nav className="tabs" aria-label="Cutover workspace sections">
                 <button type="button" className={tab === 'overview' ? 'tab active' : 'tab'} onClick={() => setTab('overview')}>
-                  Overview & Findings ({evaluation.findings.length})
+                  Overview & Impact ({evaluation.findings.length})
                 </button>
                 <button type="button" className={tab === 'inventory' ? 'tab active' : 'tab'} onClick={() => setTab('inventory')}>
-                  Inventory & Kafka ({lots.length})
+                  Inventory & What-If ({lots.length})
                 </button>
                 <button type="button" className={tab === 'signoffs' ? 'tab active' : 'tab'} onClick={() => setTab('signoffs')}>
-                  Sign-Offs & Audit ({validSignoffs}/{totalRoles})
+                  Plan & Sign-Offs ({validSignoffs}/{totalRoles})
+                </button>
+                <button type="button" className={tab === 'waves' ? 'tab active' : 'tab'} onClick={() => setTab('waves')}>
+                  Site Rollout ({waves.length})
+                </button>
+                <button type="button" className={tab === 'passport' ? 'tab active' : 'tab'} onClick={() => setTab('passport')}>
+                  Passport ({passports.length})
                 </button>
               </nav>
             </>
@@ -459,47 +532,32 @@ export default function App() {
                   )}
                 </div>
                 <div className="form-grid">
-                  <label>
-                    Part ID
-                    <input required value={form.part} onChange={(e) => setForm({ ...form, part: e.target.value })} placeholder="SNS-400" />
-                  </label>
-                  <label>
-                    Effective Date
-                    <input required type="date" value={form.effectiveDate} onChange={(e) => setForm({ ...form, effectiveDate: e.target.value })} />
-                  </label>
-                  <label>
-                    Old Revision
-                    <input required value={form.fromRevision} onChange={(e) => setForm({ ...form, fromRevision: e.target.value })} placeholder="A" />
-                  </label>
-                  <label>
-                    New Revision
-                    <input required value={form.toRevision} onChange={(e) => setForm({ ...form, toRevision: e.target.value })} placeholder="B" />
-                  </label>
+                  <label>Part ID <input required value={form.part} onChange={(e) => setForm({ ...form, part: e.target.value })} placeholder="SNS-400" /></label>
+                  <label>Effective Date <input required type="date" value={form.effectiveDate} onChange={(e) => setForm({ ...form, effectiveDate: e.target.value })} /></label>
+                  <label>Old Revision <input required value={form.fromRevision} onChange={(e) => setForm({ ...form, fromRevision: e.target.value })} placeholder="A" /></label>
+                  <label>New Revision <input required value={form.toRevision} onChange={(e) => setForm({ ...form, toRevision: e.target.value })} placeholder="B" /></label>
                 </div>
-                <label>
-                  Affected Sites (comma-separated)
-                  <input required value={form.sites} onChange={(e) => setForm({ ...form, sites: e.target.value })} placeholder="Plant-1, Plant-2" />
-                </label>
+                <label>Affected Sites (comma-separated) <input required value={form.sites} onChange={(e) => setForm({ ...form, sites: e.target.value })} placeholder="Plant-1, Plant-2" /></label>
 
                 <div className="doc-links-section">
                   <div className="card-head">
                     <span>Linked Confluence / Test Instructions</span>
-                    <button type="button" className="btn btn-secondary" onClick={addDocumentRow}>+ Add document</button>
+                    <button type="button" className="btn btn-secondary" onClick={() => setForm((p) => ({ ...p, documentLinks: [...p.documentLinks, { id: '', title: '', reviewedRevision: '', url: '' }] }))}>
+                      + Add document
+                    </button>
                   </div>
                   {form.documentLinks.map((doc, index) => (
                     <div className="doc-row" key={index}>
-                      <input placeholder="Page ID or URL" value={doc.id} onChange={(e) => updateDocumentRow(index, 'id', e.target.value)} />
-                      <input placeholder="Document title" value={doc.title} onChange={(e) => updateDocumentRow(index, 'title', e.target.value)} />
-                      <input placeholder="Reviewed rev" value={doc.reviewedRevision ?? ''} onChange={(e) => updateDocumentRow(index, 'reviewedRevision', e.target.value)} />
-                      <button type="button" className="btn btn-danger-text" onClick={() => removeDocumentRow(index)}>Remove</button>
+                      <input placeholder="Page ID or URL" value={doc.id} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, id: e.target.value } : d)) }))} />
+                      <input placeholder="Document title" value={doc.title} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, title: e.target.value } : d)) }))} />
+                      <input placeholder="Reviewed rev" value={doc.reviewedRevision ?? ''} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, reviewedRevision: e.target.value } : d)) }))} />
+                      <button type="button" className="btn btn-danger-text" onClick={() => setForm((p) => ({ ...p, documentLinks: p.documentLinks.filter((_, i) => i !== index) }))}>Remove</button>
                     </div>
                   ))}
                 </div>
 
                 <div className="form-actions">
-                  <button type="submit" className="btn btn-primary" disabled={busy}>
-                    {busy ? 'Saving…' : 'Save Cutover Specification'}
-                  </button>
+                  <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save Cutover Specification'}</button>
                 </div>
               </form>
             </section>
@@ -513,12 +571,12 @@ export default function App() {
                   <span className="count-badge">{evaluation.findings.length}</span>
                 </div>
                 {evaluation.findings.length === 0 ? (
-                  <p className="empty">No blockers or document review findings detected.</p>
+                  <p className="empty">No blockers or missing evidence detected.</p>
                 ) : (
                   <ul className="item-list">
                     {evaluation.findings.map((finding, index) => (
                       <li className="item-row" key={`${finding.type}-${index}`}>
-                        <span className={`sev-pill sev-${finding.severity}`}>{finding.severity}</span>
+                        <span className={`sev-pill sev-${finding.severity === 'missing-evidence' ? 'blocker' : finding.severity}`}>{finding.severity}</span>
                         <div className="item-body">
                           <strong>{finding.message}</strong>
                           <small>Owner: {finding.role} · Source: {finding.source}</small>
@@ -528,26 +586,15 @@ export default function App() {
                   </ul>
                 )}
 
-                {documents.length > 0 && (
+                {state.impactGraph?.nodes?.length > 0 && (
                   <>
                     <div className="divider" />
-                    <h3>Confluence & Work Instructions</h3>
+                    <h3>Dependency Path ({state.impactGraph.nodes.length} nodes)</h3>
                     <ul className="item-list">
-                      {documents.map((doc) => (
-                        <li className="item-row" key={doc.id}>
-                          <span className={`sev-pill ${doc.unavailable ? 'sev-blocker' : 'sev-neutral'}`}>
-                            {doc.unavailable ? 'No Access' : `Rev ${doc.reviewedRevision || '—'}`}
-                          </span>
-                          <div className="item-body">
-                            <strong>
-                              {doc.unavailable
-                                ? 'Unavailable to current user'
-                                : doc.url
-                                  ? <a href={doc.url} target="_blank" rel="noreferrer">{doc.title}</a>
-                                  : doc.title}
-                            </strong>
-                            <small>Doc ID: {doc.id}</small>
-                          </div>
+                      {state.impactGraph.nodes.slice(0, 6).map((node) => (
+                        <li className="item-row" key={node.id}>
+                          <span className="key-pill">{node.type}</span>
+                          <div className="item-body"><strong>{node.label}</strong></div>
                         </li>
                       ))}
                     </ul>
@@ -556,21 +603,40 @@ export default function App() {
               </section>
 
               <section className="card">
-                <h2>Linked Jira Work</h2>
+                <h2>Linked Jira & Confluence</h2>
                 {issue.linkedIssues.length === 0 ? (
-                  <p className="empty">No linked issues found. Link blocking defects in Jira.</p>
+                  <p className="empty">No linked issues found.</p>
                 ) : (
                   <ul className="item-list">
                     {issue.linkedIssues.map((linked) => (
                       <li className="item-row" key={linked.key}>
                         <span className="key-pill">{linked.key}</span>
-                        <div className="item-body">
-                          <strong>{linked.summary}</strong>
-                          <small>{linked.status}</small>
-                        </div>
+                        <div className="item-body"><strong>{linked.summary}</strong><small>{linked.status}</small></div>
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {documents.length > 0 && (
+                  <>
+                    <div className="divider" />
+                    <h3>Confluence Documents</h3>
+                    <ul className="item-list">
+                      {documents.map((doc) => (
+                        <li className="item-row" key={doc.id}>
+                          <span className={`sev-pill ${doc.unavailable ? 'sev-blocker' : 'sev-neutral'}`}>
+                            {doc.unavailable ? 'No Access' : `Rev ${doc.reviewedRevision || '—'}`}
+                          </span>
+                          <div className="item-body">
+                            <strong>
+                              {doc.unavailable ? 'Unavailable to current user' : doc.url ? <a href={doc.url} target="_blank" rel="noreferrer">{doc.title}</a> : doc.title}
+                            </strong>
+                            <small>Doc ID: {doc.id}</small>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
                 )}
 
                 <div className="divider" />
@@ -580,10 +646,7 @@ export default function App() {
                     {state.graph.connections.map((item, idx) => (
                       <li className="item-row" key={`${item.kind}-${idx}`}>
                         <span className="key-pill">{item.kind}</span>
-                        <div className="item-body">
-                          <strong>{item.label}</strong>
-                          <small>{item.source}</small>
-                        </div>
+                        <div className="item-body"><strong>{item.label}</strong><small>{item.source}</small></div>
                       </li>
                     ))}
                   </ul>
@@ -595,111 +658,124 @@ export default function App() {
           )}
 
           {cutover && !editing && tab === 'inventory' && (
-            <section className="card">
-              <div className="card-head">
-                <h2>Inventory Projection ({cutover.change.part})</h2>
-                <div className="form-actions">
-                  <button type="button" className="btn btn-secondary" onClick={() => { setShowImport((p) => !p); setShowEventForm(false); }} disabled={busy}>
-                    {showImport ? 'Close CSV' : 'Import Baseline CSV'}
-                  </button>
-                  <button type="button" className="btn btn-primary" onClick={() => { setShowEventForm((p) => !p); setShowImport(false); }} disabled={busy}>
-                    {showEventForm ? 'Close Event' : 'Publish Kafka Event'}
-                  </button>
+            <div className="two-col">
+              <section className="card">
+                <div className="card-head">
+                  <h2>Inventory Projection ({cutover.change.part})</h2>
+                  <div className="form-actions">
+                    <button type="button" className="btn btn-secondary" onClick={() => { setShowImport((p) => !p); setShowEventForm(false); }} disabled={busy}>
+                      {showImport ? 'Close CSV' : 'Import CSV'}
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={() => { setShowEventForm((p) => !p); setShowImport(false); }} disabled={busy}>
+                      {showEventForm ? 'Close Event' : 'Publish Kafka Event'}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              {showImport && (
-                <form className="subpanel" onSubmit={handleImportCsv}>
-                  <div className="card-head">
-                    <strong>CSV Baseline Import</strong>
-                    <div className="form-actions">
-                      <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Load SNS-400</button>
-                      <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Load VLV-210</button>
+                {showImport && (
+                  <form className="subpanel" onSubmit={handleImportCsv}>
+                    <div className="card-head">
+                      <strong>CSV Baseline Import</strong>
+                      <div className="form-actions">
+                        <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Load SNS-400</button>
+                        <button type="button" className="btn btn-secondary" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Load VLV-210</button>
+                      </div>
                     </div>
-                  </div>
-                  <textarea rows={4} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
-                  <div className="form-actions">
+                    <textarea rows={4} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
                     <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Importing…' : 'Upload Baseline'}</button>
-                  </div>
-                </form>
-              )}
+                  </form>
+                )}
 
-              {showEventForm && (
-                <form className="subpanel" onSubmit={handlePublishEvent}>
-                  <strong>Publish Versioned Inventory Event → Apache Kafka</strong>
-                  <div className="form-grid-3">
-                    <label>Lot <input required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} /></label>
-                    <label>Revision <input required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} /></label>
-                    <label>Site <input required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} /></label>
-                    <label>Quantity <input required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} /></label>
-                    <label>
-                      Disposition
-                      <select value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
-                        <option value="available">available</option>
-                        <option value="quarantined">quarantined</option>
-                        <option value="consumed">consumed</option>
-                        <option value="scrapped">scrapped</option>
-                      </select>
-                    </label>
-                    <label>Version <input required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} /></label>
-                  </div>
-                  <div className="form-actions">
+                {showEventForm && (
+                  <form className="subpanel" onSubmit={handlePublishEvent}>
+                    <strong>Publish Versioned Inventory Event → Apache Kafka</strong>
+                    <div className="form-grid-3">
+                      <label>Lot <input required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} /></label>
+                      <label>Revision <input required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} /></label>
+                      <label>Site <input required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} /></label>
+                      <label>Quantity <input required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} /></label>
+                      <label>
+                        Disposition
+                        <select value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
+                          <option value="available">available</option>
+                          <option value="quarantined">quarantined</option>
+                          <option value="consumed">consumed</option>
+                          <option value="scrapped">scrapped</option>
+                        </select>
+                      </label>
+                      <label>Version <input required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} /></label>
+                    </div>
                     <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Publishing…' : 'Queue Kafka Event'}</button>
-                  </div>
-                </form>
-              )}
+                  </form>
+                )}
 
-              {lots.length === 0 ? (
-                <p className="empty">No inventory lots recorded for {cutover.change.part}. Import a CSV baseline above.</p>
-              ) : (
-                <div className="table-wrap">
-                  <table className="lot-table">
-                    <thead>
-                      <tr>
-                        <th>Lot</th>
-                        <th>Rev</th>
-                        <th>Site</th>
-                        <th>Qty</th>
-                        <th>Disposition</th>
-                        <th>Version</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {lots.map((lot) => {
-                        const isOldBlock = lot.revision === cutover.change.fromRevision && lot.quantity > 0 && lot.disposition === 'available';
-                        return (
-                          <tr key={lot.lot} className={isOldBlock ? 'row-alert' : ''}>
-                            <td><strong>{lot.lot}</strong></td>
-                            <td>{lot.revision}</td>
-                            <td>{lot.site}</td>
-                            <td>{lot.quantity}</td>
-                            <td><span className={`disp-pill disp-${lot.disposition}`}>{lot.disposition}</span></td>
-                            <td><code>v{lot.version}</code></td>
+                {lots.length === 0 ? (
+                  <p className="empty">No inventory lots recorded for {cutover.change.part}.</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="lot-table">
+                      <thead><tr><th>Lot</th><th>Rev</th><th>Site</th><th>Qty</th><th>Disposition</th><th>Ver</th></tr></thead>
+                      <tbody>
+                        {lots.map((lot) => (
+                          <tr key={lot.lot} className={lot.revision === cutover.change.fromRevision && lot.quantity > 0 && lot.disposition === 'available' ? 'row-alert' : ''}>
+                            <td><strong>{lot.lot}</strong></td><td>{lot.revision}</td><td>{lot.site}</td><td>{lot.quantity}</td>
+                            <td><span className={`disp-pill disp-${lot.disposition}`}>{lot.disposition}</span></td><td><code>v{lot.version}</code></td>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="card">
+                <h2>What-If Preview (No-Write Simulation)</h2>
+                <form className="cutover-form" onSubmit={handleRunWhatIf}>
+                  <label>Simulate Lot ID <input value={simLotId} onChange={(e) => setSimLotId(e.target.value)} placeholder="LOT-101" /></label>
+                  <label>
+                    Simulated Disposition
+                    <select value={simLotDisp} onChange={(e) => setSimLotDisp(e.target.value)}>
+                      <option value="consumed">consumed (qty 0)</option>
+                      <option value="quarantined">quarantined</option>
+                      <option value="scrapped">scrapped</option>
+                    </select>
+                  </label>
+                  <label className="check-row"><input type="checkbox" checked={simResolveAllIssues} onChange={(e) => setSimResolveAllIssues(e.target.checked)} /> Assume linked Jira issues resolved</label>
+                  <label className="check-row"><input type="checkbox" checked={simReviewAllDocs} onChange={(e) => setSimReviewAllDocs(e.target.checked)} /> Assume accessible Confluence docs reviewed</label>
+                  <button type="submit" className="btn btn-secondary" disabled={busy}>Run What-If Simulation</button>
+                </form>
+
+                {whatIfResult && (
+                  <div className="subpanel" style={{ marginTop: 12 }}>
+                    <strong>Simulation Result (Read-Only · Cannot Sign Off)</strong>
+                    <p style={{ fontSize: 13 }}>
+                      Verdict: <code>{whatIfResult.baseVerdict}</code> → <code>{whatIfResult.simulatedVerdict}</code>
+                    </p>
+                    <p style={{ fontSize: 13 }}>
+                      Blockers: <strong>{whatIfResult.baseBlockerCount}</strong> → <strong>{whatIfResult.simulatedBlockerCount}</strong>
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {cutover && !editing && tab === 'signoffs' && (
             <div className="two-col">
               <section className="card">
-                <h2>Human Role Sign-Offs</h2>
+                <h2>Action Plan & Role Sign-Offs</h2>
                 <ul className="role-list">
                   {evaluation.reviews.map((review) => {
                     const existingTask = cutover.reviewTasks?.[review.role];
+                    const blockedMissing = review.status === 'blocked-missing-evidence';
                     return (
                       <li className="role-card" key={review.role}>
                         <div className="role-info">
                           <div className="role-title">
                             <strong>{review.role}</strong>
-                            <span className={`review-pill review-${review.status}`}>{review.status}</span>
+                            <span className={`review-pill review-${review.status === 'blocked-missing-evidence' ? 'needs-review' : review.status}`}>{review.status}</span>
                           </div>
-                          <small className="fp-text">Evidence fingerprint: <code>{review.fingerprint.slice(0, 14)}…</code></small>
+                          <small className="fp-text">Fingerprint: <code>{review.fingerprint.slice(0, 14)}…</code></small>
                           {existingTask && <small className="task-badge">Linked Jira Task: {existingTask.key}</small>}
                         </div>
                         <div className="form-actions">
@@ -716,10 +792,10 @@ export default function App() {
                           <button
                             type="button"
                             className="btn btn-primary"
-                            disabled={busy || review.status === 'valid'}
+                            disabled={busy || review.status === 'valid' || blockedMissing}
                             onClick={() => handleSignoff(review)}
                           >
-                            {review.status === 'valid' ? 'Signed ✓' : 'Sign off'}
+                            {review.status === 'valid' ? 'Signed ✓' : blockedMissing ? 'Evidence Missing' : 'Sign off'}
                           </button>
                         </div>
                       </li>
@@ -733,10 +809,7 @@ export default function App() {
                 {cutover.history?.length > 0 ? (
                   <ul className="timeline">
                     {[...cutover.history].reverse().slice(0, 10).map((entry, idx) => (
-                      <li key={`${entry.at}-${idx}`}>
-                        <strong>{entry.summary}</strong>
-                        <small>{entry.at}</small>
-                      </li>
+                      <li key={`${entry.at}-${idx}`}><strong>{entry.summary}</strong><small>{entry.at}</small></li>
                     ))}
                   </ul>
                 ) : (
@@ -744,6 +817,71 @@ export default function App() {
                 )}
               </section>
             </div>
+          )}
+
+          {cutover && !editing && tab === 'waves' && (
+            <div className="two-col">
+              <section className="card">
+                <h2>Site Rollout Waves ({waves.length})</h2>
+                {waves.length === 0 ? (
+                  <p className="empty">No site rollout waves recorded yet.</p>
+                ) : (
+                  <ul className="item-list">
+                    {waves.map((wave) => (
+                      <li className="item-row" key={wave.site}>
+                        <span className={`sev-pill ${wave.status === 'held' ? 'sev-blocker' : 'sev-neutral'}`}>{wave.status}</span>
+                        <div className="item-body">
+                          <strong>{wave.site} {wave.targetDate ? `· Target ${wave.targetDate}` : ''}</strong>
+                          <small>{wave.note || 'No exception note'}</small>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <section className="card">
+                <h2>Update / Hold Site Wave</h2>
+                <form className="cutover-form" onSubmit={handleSaveWave}>
+                  <label>Site <input required value={waveForm.site} onChange={(e) => setWaveForm({ ...waveForm, site: e.target.value })} placeholder="Plant-1" /></label>
+                  <label>
+                    Wave Status
+                    <select value={waveForm.status} onChange={(e) => setWaveForm({ ...waveForm, status: e.target.value })}>
+                      <option value="planned">planned</option>
+                      <option value="held">held</option>
+                      <option value="in-progress">in-progress</option>
+                      <option value="completed">completed</option>
+                    </select>
+                  </label>
+                  <label>Target Date <input type="date" value={waveForm.targetDate} onChange={(e) => setWaveForm({ ...waveForm, targetDate: e.target.value })} /></label>
+                  <label>Exception / Decision Note <input value={waveForm.note} onChange={(e) => setWaveForm({ ...waveForm, note: e.target.value })} placeholder="Hold until rev A stock cleared" /></label>
+                  <button type="submit" className="btn btn-primary" disabled={busy}>Save Wave Decision</button>
+                </form>
+              </section>
+            </div>
+          )}
+
+          {cutover && !editing && tab === 'passport' && (
+            <section className="card">
+              <div className="card-head">
+                <h2>Immutable Change Passports ({passports.length})</h2>
+                <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
+                  Capture Immutable Passport
+                </button>
+              </div>
+              {passports.length === 0 ? (
+                <p className="empty">No Change Passport snapshots captured yet. Capture one to preserve an immutable record of evidence, policy version, and waves.</p>
+              ) : (
+                <ul className="timeline">
+                  {[...passports].reverse().map((pp) => (
+                    <li key={pp.passportId}>
+                      <strong>{pp.passportId} · Verdict: {pp.verdict} (Cutover v{pp.cutoverVersion}, Policy {pp.policyVersion})</strong>
+                      <small>Captured {pp.capturedAt} · Findings: {pp.findings?.length ?? 0} · Waves: {pp.waves?.length ?? 0}</small>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           )}
         </>
       )}
