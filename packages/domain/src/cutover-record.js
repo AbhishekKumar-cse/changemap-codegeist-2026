@@ -65,6 +65,17 @@ function normalizeDocumentLinks(documentLinks) {
   });
 }
 
+function normalizeRoleOwners(roleOwners) {
+  if (!roleOwners || typeof roleOwners !== 'object') return {};
+  const clean = {};
+  for (const role of ROLES) {
+    if (typeof roleOwners[role] === 'string' && roleOwners[role].trim()) {
+      clean[role] = roleOwners[role].trim();
+    }
+  }
+  return clean;
+}
+
 export function validateCutoverInput(input) {
   if (!input || typeof input !== 'object') {
     throw new Error('Cutover input must be an object');
@@ -78,6 +89,7 @@ export function validateCutoverInput(input) {
   const effectiveDate = validateIsoDate(input.effectiveDate);
   const sites = normalizeSites(input.sites);
   const documentLinks = normalizeDocumentLinks(input.documentLinks);
+  const roleOwners = normalizeRoleOwners(input.roleOwners);
 
   return {
     change: {
@@ -88,6 +100,7 @@ export function validateCutoverInput(input) {
       sites,
     },
     documentLinks,
+    roleOwners,
   };
 }
 
@@ -116,8 +129,12 @@ export function createCutoverRecord({ installationId, issueKey, input, actorAcco
     updatedBy: safeActor,
     change: normalized.change,
     documentLinks: normalized.documentLinks,
+    roleOwners: normalized.roleOwners,
+    roleOwners: normalized.roleOwners,
     roles: [...ROLES],
     signoffs: [],
+    waves: [],
+    passports: [],
     history: [
       {
         type: 'cutover-configured',
@@ -145,6 +162,7 @@ export function updateCutoverRecord(existing, { input, actorAccountId, now = new
     updatedBy: safeActor,
     change: normalized.change,
     documentLinks: normalized.documentLinks,
+    roleOwners: normalized.roleOwners,
     history: [
       ...(Array.isArray(existing.history) ? existing.history : []),
       {

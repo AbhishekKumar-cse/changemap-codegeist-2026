@@ -231,6 +231,67 @@ test('extracts Confluence page IDs from URLs and publishes validated inventory e
   assert.equal(published[0].disposition, 'consumed');
 });
 
+test('blocks sign-off on missing inventory or unauthorized role owner, and supports what-if, waves, and passport', async () => {
+  const storage = createMemoryStorage();
+  let inventoryOnline = false;
+  const service = createCutoverService({
+    storage,
+    fetchIssue: async (key) => ({
+      id: '10001',
+      key,
+      projectKey: 'PLAT',
+      summary: 'Valve rev R2 cutover',
+      status: 'In Progress',
+      type: 'Task',
+      linkedIssues: [],
+    }),
+    inventoryClient: {
+      async listByPart() {
+        if (!inventoryOnline) throw new Error('Timeout');
+        return {
+          part: 'VLV-210',
+          lots: [{ part: 'VLV-210', lot: 'LOT-21', revision: 'R1', site: 'Plant-1', quantity: 8, disposition: 'available', version: 0 }],
+        };
+      },
+    },
+  });
+
+  const savedOffline = await service.saveCutover(baseContext, {
+    part: 'VLV-210',
+    fromRevision: 'R1',
+    toRevision: 'R2',
+    effectiveDate: '2026-12-22',
+    sites: ['Plant-1', 'Plant-2'],
+    roleOwners: { production: 'owner-prod-99' },
+  });
+  assert.equal(savedOffline.evaluation.verdict, 'needs-information');
+
+  await assert.rejects(
+    () => service.submitSignoff(baseContext, { role: 'production', fingerprint: 'any' }),
+    /assigned production owner/,
+  );
+
+  await assert.rejects(
+    () => service.submitSignoff({ ...baseContext, accountId: 'owner-prod-99' }, { role: 'production', fingerprint: 'any' }),
+    /source evidence is unavailable/,
+  );
+
+  inventoryOnline = true;
+  const sim = await service.runWhatIf(baseContext, {
+    lotUpdates: [{ lot: 'LOT-21', disposition: 'consumed', quantity: 0 }],
+  });
+  assert.equal(sim.baseVerdict, 'blocked');
+  assert.equal(sim.simulatedVerdict, 'review-in-progress');
+  assert.equal(sim.canSignOff, false);
+
+  const waved = await service.saveWave(baseContext, { site: 'Plant-1', status: 'held', note: 'Hold for LOT-21' });
+  assert.equal(waved.cutover.waves[0].status, 'held');
+
+  const passported = await service.capturePassport(baseContext);
+  assert.equal(passported.cutover.passports.length, 1);
+  assert.equal(passported.cutover.passports[0].verdict, 'blocked');
+});
+
 test('Teamwork Graph client enriches issue context and fails open when scopes are missing', async () => {
   const okClient = createTeamworkGraphClient({
     requestGraph: async () => ({

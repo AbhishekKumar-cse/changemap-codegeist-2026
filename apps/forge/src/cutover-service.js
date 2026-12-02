@@ -1,10 +1,15 @@
 import {
+  buildImpactGraph,
+  capturePassportSnapshot,
   createCutoverRecord,
   cutoverStorageKey,
   evaluateCutover,
   fingerprintForRole,
+  normalizeSourceObservation,
   recordCutoverSignoff,
+  simulateWhatIf,
   updateCutoverRecord,
+  upsertWave,
   validateInventoryEvent,
 } from '@changemap/domain';
 
@@ -15,7 +20,7 @@ export function extractConfluencePageId(idOrUrl) {
   return match ? match[1] : null;
 }
 
-function buildEvidence({ issue, record, lots, documents }) {
+function buildEvidence({ issue, record, lots, documents, inventoryState }) {
   return {
     lots: Array.isArray(lots) ? lots : [],
     issues: (issue.linkedIssues ?? []).map((linked) => ({
@@ -31,7 +36,50 @@ function buildEvidence({ issue, record, lots, documents }) {
       updatedAt: doc.updatedAt ?? '',
       ...(doc.unavailable ? { unavailable: true } : {}),
     })),
+    sources: {
+      inventory: {
+        available: Boolean(inventoryState?.inventoryConnected),
+        error: inventoryState?.inventoryError || '',
+      },
+      jira: { available: true },
+    },
   };
+}
+
+function buildSourceObservations({ issue, inventoryState, documents }) {
+  const now = new Date().toISOString();
+  const observations = [
+    normalizeSourceObservation({
+      kind: 'jira-issue',
+      id: issue.key,
+      available: true,
+      observedAt: now,
+      summary: `${(issue.linkedIssues ?? []).length} linked issues`,
+    }),
+    normalizeSourceObservation({
+      kind: 'remote-inventory',
+      id: inventoryState?.part || 'inventory',
+      available: Boolean(inventoryState?.inventoryConnected),
+      observedAt: now,
+      summary: inventoryState?.inventoryConnected
+        ? `${(inventoryState?.lots ?? []).length} lots projected`
+        : inventoryState?.inventoryError || 'Unavailable',
+    }),
+  ];
+  for (const doc of documents ?? []) {
+    observations.push(
+      normalizeSourceObservation({
+        kind: 'confluence-page',
+        id: doc.id,
+        available: !doc.unavailable,
+        version: doc.reviewedRevision || '',
+        observedAt: doc.updatedAt || now,
+        uri: doc.url || '',
+        summary: doc.unavailable ? 'Unavailable to viewer' : doc.title,
+      }),
+    );
+  }
+  return observations;
 }
 
 function requireIdentity(context, { requireActor = true } = {}) {
@@ -57,6 +105,7 @@ export function createCutoverService({
   createJiraReviewTask = null,
   inventoryClient = null,
   fetchGraphContext = null,
+  onIndexChange = null,
 }) {
   async function resolveDocuments(record) {
     const links = record?.documentLinks ?? [];
@@ -87,17 +136,24 @@ export function createCutoverService({
 
   async function resolveInventory(record) {
     if (!record || !inventoryClient) {
-      return { lots: [], inventoryConnected: false, inventoryError: '' };
+      return {
+        part: record?.change?.part || '',
+        lots: [],
+        inventoryConnected: false,
+        inventoryError: 'Remote inventory client is not configured',
+      };
     }
     try {
       const response = await inventoryClient.listByPart(record.change.part);
       return {
+        part: record.change.part,
         lots: Array.isArray(response?.lots) ? response.lots : [],
         inventoryConnected: true,
         inventoryError: '',
       };
     } catch (error) {
       return {
+        part: record.change.part,
         lots: [],
         inventoryConnected: false,
         inventoryError: error.message || 'Remote inventory service unavailable',
@@ -118,6 +174,8 @@ export function createCutoverService({
         lots: [],
         documents: [],
         graph,
+        impactGraph: null,
+        sourceObservations: [],
         evaluation: {
           verdict: 'needs-information',
           findings: [],
@@ -139,8 +197,28 @@ export function createCutoverService({
       record,
       lots: inventoryState.lots,
       documents,
+      inventoryState,
     });
     const evaluation = evaluateCutover(record.change, evidence, record.signoffs);
+    const impactGraph = buildImpactGraph({
+      change: record.change,
+      lots: inventoryState.lots,
+      issues: evidence.issues,
+      documents,
+      graphConnections: graph?.connections ?? [],
+    });
+    const sourceObservations = buildSourceObservations({ issue, inventoryState, documents });
+
+    if (onIndexChange && context) {
+      await onIndexChange({
+        installationId: record.installationId,
+        projectKey: issue.projectKey,
+        issueKey: issue.key,
+        summary: issue.summary,
+        cutover: record,
+        evaluation,
+      });
+    }
 
     return {
       issue,
@@ -148,6 +226,8 @@ export function createCutoverService({
       lots: inventoryState.lots,
       documents,
       graph,
+      impactGraph,
+      sourceObservations,
       evaluation,
       inventoryConnected: inventoryState.inventoryConnected,
       inventoryError: inventoryState.inventoryError,
@@ -183,6 +263,11 @@ export function createCutoverService({
       throw new Error('Configure the cutover record before recording sign-offs');
     }
     const role = payload?.role;
+    const assignedOwner = existing.roleOwners?.[role];
+    if (assignedOwner && assignedOwner !== actorAccountId) {
+      throw new Error(`Only the assigned ${role} owner can sign off`);
+    }
+
     const [documents, inventoryState] = await Promise.all([
       resolveDocuments(existing),
       resolveInventory(existing),
@@ -192,7 +277,14 @@ export function createCutoverService({
       record: existing,
       lots: inventoryState.lots,
       documents,
+      inventoryState,
     });
+    const evaluation = evaluateCutover(existing.change, evidence, existing.signoffs);
+    const roleReview = evaluation.reviews.find((r) => r.role === role);
+    if (roleReview?.status === 'blocked-missing-evidence') {
+      throw new Error(`Cannot sign off ${role} while required source evidence is unavailable`);
+    }
+
     const expectedFingerprint = fingerprintForRole(existing.change, evidence, role);
     if (payload?.fingerprint !== expectedFingerprint) {
       throw new Error('Evidence changed since you loaded this panel; refresh and review before signing off');
@@ -239,6 +331,110 @@ export function createCutoverService({
     return { ...state, lastEvent: queued };
   }
 
+  async function runWhatIf(context, mutations) {
+    const { issueKey, installationId } = requireIdentity(context, { requireActor: false });
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    if (!existing) {
+      throw new Error('Configure the cutover record before running a What-if simulation');
+    }
+    const [documents, inventoryState] = await Promise.all([
+      resolveDocuments(existing),
+      resolveInventory(existing),
+    ]);
+    const evidence = buildEvidence({
+      issue,
+      record: existing,
+      lots: inventoryState.lots,
+      documents,
+      inventoryState,
+    });
+    return simulateWhatIf(existing.change, evidence, existing.signoffs, mutations);
+  }
+
+  async function saveWave(context, payload) {
+    const { issueKey, installationId, actorAccountId } = requireIdentity(context);
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    if (!existing) {
+      throw new Error('Configure the cutover record before managing rollout waves');
+    }
+    const now = new Date().toISOString();
+    const waves = upsertWave(existing.waves ?? [], payload, { actorAccountId, now });
+    const updated = {
+      ...existing,
+      updatedAt: now,
+      updatedBy: actorAccountId,
+      waves,
+      history: [
+        ...(Array.isArray(existing.history) ? existing.history : []),
+        {
+          type: 'wave-updated',
+          site: payload.site,
+          status: payload.status,
+          at: now,
+          actorAccountId,
+          summary: `Wave ${payload.site} set to ${payload.status}`,
+        },
+      ],
+    };
+    await storage.set(key, updated);
+    return buildStateResponse(issue, updated, context);
+  }
+
+  async function capturePassport(context) {
+    const { issueKey, installationId, actorAccountId } = requireIdentity(context);
+    const issue = await fetchIssue(issueKey);
+    const key = cutoverStorageKey(installationId, issueKey);
+    const existing = await storage.get(key);
+    if (!existing) {
+      throw new Error('Configure the cutover record before capturing a Passport');
+    }
+    const [documents, inventoryState] = await Promise.all([
+      resolveDocuments(existing),
+      resolveInventory(existing),
+    ]);
+    const evidence = buildEvidence({
+      issue,
+      record: existing,
+      lots: inventoryState.lots,
+      documents,
+      inventoryState,
+    });
+    const evaluation = evaluateCutover(existing.change, evidence, existing.signoffs);
+    const sourceObservations = buildSourceObservations({ issue, inventoryState, documents });
+    const now = new Date().toISOString();
+    const snapshot = capturePassportSnapshot({
+      cutover: existing,
+      evaluation,
+      waves: existing.waves ?? [],
+      sourceObservations,
+      actorAccountId,
+      now,
+    });
+
+    const updated = {
+      ...existing,
+      updatedAt: now,
+      updatedBy: actorAccountId,
+      passports: [...(existing.passports ?? []), snapshot],
+      history: [
+        ...(Array.isArray(existing.history) ? existing.history : []),
+        {
+          type: 'passport-captured',
+          passportId: snapshot.passportId,
+          at: now,
+          actorAccountId,
+          summary: `Captured Passport ${snapshot.passportId} (${snapshot.verdict})`,
+        },
+      ],
+    };
+    await storage.set(key, updated);
+    return buildStateResponse(issue, updated, context);
+  }
+
   async function createReviewTask(context, payload) {
     const { issueKey, installationId, actorAccountId } = requireIdentity(context);
     if (payload?.confirm !== true) {
@@ -261,7 +457,7 @@ export function createCutoverService({
 
     const existingTasks = existing.reviewTasks ?? {};
     if (existingTasks[role]?.key) {
-      return buildStateResponse(issue, existing);
+      return buildStateResponse(issue, existing, context);
     }
 
     const createdTask = await createJiraReviewTask({
@@ -307,6 +503,9 @@ export function createCutoverService({
     submitSignoff,
     importInventoryCsv,
     publishInventoryEvent,
+    runWhatIf,
+    saveWave,
+    capturePassport,
     createReviewTask,
   };
 }
