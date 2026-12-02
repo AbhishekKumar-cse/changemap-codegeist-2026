@@ -75,7 +75,7 @@ permissions:
     - storage:app
 remotes:
   - key: changemap-ingest
-    baseUrl: https://tasty-snail-91.loca.lt
+    baseUrl: https://changemap-ingest.onrender.com
     operations:
       - compute
       - storage
