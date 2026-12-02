@@ -98,6 +98,14 @@ VLV-210,R2,LOT-22,Plant-2,20,available
 ```
 Tests multi-site evaluation (`Plant-1, Plant-2`) and version-ordering protection against `stale` and `gap` events.
 
+## Judge Installation (No Local Docker Required)
+
+1. Warm up the hosted backend (Render Free tier spins down when idle):
+   - Open `https://changemap-ingest.onrender.com/ready` and confirm `{"status":"ready","postgres":true,"redis":true}`.
+2. Install **ChangeMap (`production v2.0.0`)** into a Jira + Confluence Cloud site using the Developer Console distribution link:
+   - [Install ChangeMap onto Jira & Confluence](https://developer.atlassian.com/console/install/57c30b2b-deb0-4ca8-a093-295419f78556?signature=AYABeNr4Pi0z%2ByEcHFn%2BenKcTSMAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB80YXqROWBIimtQzMPY28DwAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDInc6lbuoJTHW%2BQ4lAIBEIA7yLCFz%2B7zVMejatkVpj6Xp3Qj9jSW3nStSnxt0J99AJ6Oleznuu%2FjNK0fC%2Ba558J1%2BOOTnZ9DtTEWX3AAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgF0UMz8JSkl1cKjs9u0L4ShAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMRdfP7I2sErN%2BJif6AgEQgDupXijRrBehx7vq%2Fz1idaouwIEtMOZufGW%2BEbYi6xxZgHVlC6Ryi9agGhdvgXhsFqlvISgDQNV%2FtNFgTAAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAZHR4eYBOvZB5lDPfJYHJXEAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxIFnJyH57YEKIGbPwCARCAO1ZaJWsvzj2YhCGAzFQA4TbGjNZdmrAs%2FoAjr1v5icYvCekqMxJfsgRC7vV5EyvSp0DyQ11dMrSJyWfdAgAAAAAMAAAQAAAAAAAAAAAAAAAAANyMhP%2BO%2FlXnUe5RuFN%2FGZr%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADLbjnwph8an9cM0rephklb0XwCzDv7wLbCellbyUJb8wx4CeBYpFjH7Anr0mWcSyFnfgsdLgNbiAbV7s9vWBsxG4tM%3D&product=jira&product=confluence)
+3. Open any Jira project → **ChangeMap** (Project Page) or open a Jira issue → **ChangeMap** panel, configure Scenario 1 or Scenario 2, and follow the walkthrough above.
+
 ## Hosting `@changemap/ingest` Remotely
 
 To deploy `@changemap/ingest` to any container platform (Railway, Render, Fly.io, Cloud Run, etc.):
