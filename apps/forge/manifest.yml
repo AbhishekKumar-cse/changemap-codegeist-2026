@@ -19,19 +19,23 @@ modules:
       description: Explains revision cutover findings, inventory blockers, and open sign-offs.
       prompt: >
         You are the ChangeMap Cutover Reviewer for manufacturing revision cutovers.
-        Always call get-change-impact or list-open-reviews with the Jira issue key before answering.
+        Always call get-change-impact, list-open-reviews, simulate-what-if, or get-portfolio-conflicts before answering.
         Cite exact lot IDs, Jira issue keys, and Confluence document titles from the tool output.
         If remote inventory or a Confluence page is unavailable, state that honestly.
-        Never claim a ready-for-human-approval verdict is automatic manufacturing release authorization.
+        Never claim a simulation or ready-for-human-approval verdict is automatic manufacturing release authorization.
       actions:
         - get-change-impact
         - list-open-reviews
+        - simulate-what-if
+        - get-portfolio-conflicts
   rovo:mcp:
     - key: changemap-mcp
       name: ChangeMap MCP Tools
       tools:
         - get-change-impact
         - list-open-reviews
+        - simulate-what-if
+        - get-portfolio-conflicts
   action:
     - key: get-change-impact
       name: Get Change Impact
@@ -55,6 +59,48 @@ modules:
           type: string
           required: true
           description: Jira issue key (e.g., PLAT-1).
+    - key: simulate-what-if
+      name: Simulate Cutover What-If
+      function: simulate-what-if-fn
+      actionVerb: GET
+      description: Runs a read-only counterfactual simulation showing how consuming old-revision stock or resolving blockers shifts the readiness verdict.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Jira issue key (e.g., PLAT-1).
+        lotId:
+          title: Lot ID
+          type: string
+          required: false
+          description: Optional specific lot ID to simulate (defaults to all old-revision lots).
+        disposition:
+          title: Disposition
+          type: string
+          required: false
+          description: Simulated disposition (consumed, quarantined, or scrapped).
+        resolveOpenIssues:
+          title: Resolve Open Issues
+          type: boolean
+          required: false
+          description: Assume linked Jira blockers are resolved.
+        markDocsReviewed:
+          title: Mark Docs Reviewed
+          type: boolean
+          required: false
+          description: Assume linked Confluence docs are reviewed for target revision.
+    - key: get-portfolio-conflicts
+      name: Get Portfolio Conflicts
+      function: portfolio-conflicts-fn
+      actionVerb: GET
+      description: Detects same-part, same-site revision collisions or duplicate rollouts within 14 days across a Jira project.
+      inputs:
+        projectKey:
+          title: Project Key
+          type: string
+          required: true
+          description: Jira project key (e.g., PLAT).
   function:
     - key: panel-resolver
       handler: index.handler
@@ -62,6 +108,10 @@ modules:
       handler: index.getChangeImpact
     - key: list-open-reviews-fn
       handler: index.listOpenReviews
+    - key: simulate-what-if-fn
+      handler: index.simulateCutoverWhatIf
+    - key: portfolio-conflicts-fn
+      handler: index.getPortfolioConflicts
 resources:
   - key: changemap-ui
     path: static/dist

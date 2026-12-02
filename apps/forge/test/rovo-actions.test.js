@@ -47,7 +47,16 @@ test('Rovo and MCP actions validate issueKey, respect user permissions, and retu
     { part: 'SNS-400', fromRevision: 'A', toRevision: 'B', effectiveDate: '2026-12-20', sites: ['Plant-1'], documentLinks: [] },
   );
 
-  const actions = createRovoActions(service);
+  const actions = createRovoActions(service, {
+    async listPortfolioConflicts({ projectKey }) {
+      return {
+        projectKey,
+        analyzedCount: 2,
+        alerts: [{ id: 'clash-1', part: 'SNS-400', kind: 'revision-collision', severity: 'high' }],
+        truncated: false,
+      };
+    },
+  });
 
   await assert.rejects(() => actions.getChangeImpact({}, baseCtx), /issueKey is required/);
   await assert.rejects(() => actions.getChangeImpact({ issueKey: 'SECRET-1' }, baseCtx), /cannot view/);
@@ -61,4 +70,16 @@ test('Rovo and MCP actions validate issueKey, respect user permissions, and retu
   const reviews = await actions.listOpenReviews({ issueKey: 'PLAT-1' }, baseCtx);
   assert.equal(reviews.openReviews.length, 3);
   assert.equal(reviews.verdict, 'blocked');
+
+  const sim = await actions.simulateWhatIf({ issueKey: 'PLAT-1', disposition: 'consumed' }, baseCtx);
+  assert.equal(sim.simulated, true);
+  assert.equal(sim.canSignOff, false);
+  assert.equal(sim.baseBlockerCount, 1);
+  assert.equal(sim.simulatedBlockerCount, 0);
+  assert.equal(sim.simulatedVerdict, 'review-in-progress');
+
+  await assert.rejects(() => actions.getPortfolioConflicts({}, baseCtx), /projectKey is required/);
+  const conflicts = await actions.getPortfolioConflicts({ projectKey: 'plat' }, baseCtx);
+  assert.equal(conflicts.projectKey, 'PLAT');
+  assert.equal(conflicts.alertCount, 1);
 });

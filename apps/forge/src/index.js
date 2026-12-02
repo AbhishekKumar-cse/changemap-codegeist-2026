@@ -258,9 +258,57 @@ resolver.define('saveWave', ({ context, payload }) => service.saveWave(contextWi
 resolver.define('capturePassport', ({ context, payload }) => service.capturePassport(contextWithIssue(context, payload)));
 resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(contextWithIssue(context, payload), payload));
 
+resolver.define('postPassportComment', async ({ context, payload }) => {
+  if (payload?.confirm !== true) {
+    throw new Error('Explicit confirmation is required before posting to Jira comments');
+  }
+  const ctx = contextWithIssue(context, payload);
+  const state = await service.loadCutoverState(ctx);
+  const issueKey = state.issue?.key;
+  if (!issueKey) {
+    throw new Error('Issue key is required');
+  }
+  const passports = state.cutover?.passports ?? [];
+  const target = payload?.passportId
+    ? passports.find((p) => p.passportId === payload.passportId)
+    : passports[passports.length - 1];
+  if (!target) {
+    throw new Error('Capture a Change Passport snapshot before posting a comment');
+  }
+
+  const lines = [
+    `ChangeMap Release Passport: ${target.passportId}`,
+    `Part: ${state.cutover?.change?.part || '—'} (${state.cutover?.change?.fromRevision || '?'} -> ${state.cutover?.change?.toRevision || '?'})`,
+    `Verdict: ${target.verdict} (Cutover v${target.cutoverVersion}, Policy ${target.policyVersion})`,
+    `Captured: ${target.capturedAt} | Findings: ${target.findings?.length ?? 0} | Waves: ${target.waves?.length ?? 0}`,
+  ];
+
+  const adfBody = {
+    body: {
+      type: 'doc',
+      version: 1,
+      content: lines.map((line) => ({
+        type: 'paragraph',
+        content: [{ type: 'text', text: line }],
+      })),
+    },
+  };
+
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(adfBody),
+  });
+  if (!res.ok) {
+    throw new Error(`Could not post Passport comment to ${issueKey} (${res.status})`);
+  }
+  const created = await res.json();
+  return { posted: true, commentId: created?.id ?? '', passportId: target.passportId };
+});
+
 export const handler = resolver.getDefinitions();
 
-const rovoActions = createRovoActions(service);
+const rovoActions = createRovoActions(service, changeIndex);
 
 export async function getChangeImpact(payload, context) {
   return rovoActions.getChangeImpact(payload, context);
@@ -268,4 +316,12 @@ export async function getChangeImpact(payload, context) {
 
 export async function listOpenReviews(payload, context) {
   return rovoActions.listOpenReviews(payload, context);
+}
+
+export async function simulateCutoverWhatIf(payload, context) {
+  return rovoActions.simulateWhatIf(payload, context);
+}
+
+export async function getPortfolioConflicts(payload, context) {
+  return rovoActions.getPortfolioConflicts(payload, context);
 }

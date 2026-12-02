@@ -1183,3 +1183,36 @@ a:hover {
     border-top: 1px solid var(--border);
   }
 }
+
+/* ============================================================
+   PRINT CERTIFICATE VIEW (@media print)
+   ============================================================ */
+@media print {
+  .sidebar-rail,
+  .utility-bar,
+  .spec-header,
+  .alert-strip,
+  .btn,
+  .panel-footer-bar,
+  .print-hide {
+    display: none !important;
+  }
+
+  .tower-shell,
+  .tower-main,
+  .canvas {
+    display: block !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .split-even {
+    grid-template-columns: 1fr !important;
+    gap: 14px !important;
+  }
+
+  .panel {
+    border: 1px solid #94a3b8 !important;
+    break-inside: avoid;
+  }
+}

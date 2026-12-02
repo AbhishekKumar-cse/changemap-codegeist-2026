@@ -224,6 +224,10 @@ export async function invokeBridge(fn, payload = {}) {
       const key = `PLAT-${10 + Object.keys(entry.cutover.reviewTasks ?? {}).length}`;
       entry.cutover.reviewTasks = { ...(entry.cutover.reviewTasks ?? {}), [payload.role]: { key } };
       entry.cutover.history = [...entry.cutover.history, { at: now, summary: `Created ${payload.role} review task ${key}` }];
+    } else if (fn === 'postPassportComment') {
+      const targetId = payload.passportId || entry.cutover.passports?.[0]?.passportId || 'pp-preview';
+      entry.cutover.history = [...entry.cutover.history, { at: now, summary: `Posted Passport ${targetId} summary to ${entry.issue.key}` }];
+      return { posted: true, commentId: `cmt-${Date.now()}`, passportId: targetId };
     }
 
     const evaluation = evalPreview(entry.cutover, entry.lots, entry.issue.linkedIssues, entry.documents, entry.cutover.signoffs);

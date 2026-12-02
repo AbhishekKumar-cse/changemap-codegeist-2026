@@ -265,6 +265,7 @@ export default function App() {
 
   const [waveForm, setWaveForm] = useState({ site: 'Plant-1', status: 'held', targetDate: '', note: '' });
   const [confirmRole, setConfirmRole] = useState('');
+  const [confirmPassportCommentId, setConfirmPassportCommentId] = useState('');
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
@@ -547,6 +548,90 @@ export default function App() {
     }
   }
 
+  async function handlePostPassportComment(passportId) {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await invokeBridge('postPassportComment', { issueKey: selectedIssueKey, passportId, confirm: true });
+      setConfirmPassportCommentId('');
+      flashToast(`Posted Passport ${res.passportId} summary to ${selectedIssueKey}`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not post Passport summary to Jira');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleDownloadPassportJson(pp) {
+    const bundle = {
+      exportedAt: new Date().toISOString(),
+      issueKey: issue?.key || selectedIssueKey,
+      part: cutover?.change?.part || '',
+      fromRevision: cutover?.change?.fromRevision || '',
+      toRevision: cutover?.change?.toRevision || '',
+      effectiveDate: cutover?.change?.effectiveDate || '',
+      sites: cutover?.change?.sites || [],
+      passport: pp,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `changemap-passport-${issue?.key || selectedIssueKey}-${pp.passportId}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    flashToast(`Downloaded ${pp.passportId}.json`);
+  }
+
+  function handleApplySampleSpec(sampleKey) {
+    const presets = {
+      'SNS-400': { part: 'SNS-400', fromRevision: 'A', toRevision: 'B', effectiveDate: '2026-12-20', sites: 'Plant-1, Plant-2', documentLinks: [] },
+      'VLV-210': { part: 'VLV-210', fromRevision: 'R1', toRevision: 'R2', effectiveDate: '2026-12-24', sites: 'Plant-1, Plant-2', documentLinks: [] },
+    };
+    const preset = presets[sampleKey];
+    if (!preset) return;
+    setForm(preset);
+    setCsvText(SAMPLE_CSVS[sampleKey] || SAMPLE_CSVS['SNS-400']);
+    flashToast(`Filled ${sampleKey} cutover preset`);
+  }
+
+  async function handleSaveAndSeedSample(sampleKey = 'SNS-400') {
+    const presets = {
+      'SNS-400': { part: 'SNS-400', fromRevision: 'A', toRevision: 'B', effectiveDate: '2026-12-20', sites: ['Plant-1', 'Plant-2'] },
+      'VLV-210': { part: 'VLV-210', fromRevision: 'R1', toRevision: 'R2', effectiveDate: '2026-12-24', sites: ['Plant-1', 'Plant-2'] },
+    };
+    const spec = presets[sampleKey] || presets['SNS-400'];
+    setBusy(true);
+    setError('');
+    try {
+      await invokeBridge('saveCutover', {
+        issueKey: selectedIssueKey,
+        part: spec.part,
+        fromRevision: spec.fromRevision,
+        toRevision: spec.toRevision,
+        effectiveDate: spec.effectiveDate,
+        sites: spec.sites,
+        documentLinks: [],
+      });
+      const seeded = await invokeBridge('importInventoryCsv', {
+        issueKey: selectedIssueKey,
+        csv: SAMPLE_CSVS[sampleKey] || SAMPLE_CSVS['SNS-400'],
+      });
+      setState(seeded);
+      setForm(toFormState(seeded.cutover));
+      setEditing(false);
+      setTab('overview');
+      if (seeded.lots?.[0]?.lot) setSimLotId(seeded.lots[0].lot);
+      flashToast(`Loaded ${spec.part} sample cutover & inventory baseline`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not load sample cutover scenario');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const issue = state?.issue;
   const cutover = state?.cutover;
   const evaluation = state?.evaluation;
@@ -727,16 +812,42 @@ export default function App() {
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">{cutover ? 'Update Cutover Specification' : 'Configure Revision Cutover'}</h2>
-                {cutover && (
+                <div className="btn-row">
                   <button
                     type="button"
-                    className="btn btn-neutral"
-                    onClick={() => { setForm(toFormState(cutover)); setEditing(false); }}
+                    className="btn btn-subtle"
+                    onClick={() => handleApplySampleSpec('SNS-400')}
                     disabled={busy}
                   >
-                    Cancel
+                    Fill SNS-400
                   </button>
-                )}
+                  <button
+                    type="button"
+                    className="btn btn-subtle"
+                    onClick={() => handleApplySampleSpec('VLV-210')}
+                    disabled={busy}
+                  >
+                    Fill VLV-210
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-cobalt"
+                    onClick={() => handleSaveAndSeedSample('SNS-400')}
+                    disabled={busy}
+                  >
+                    Save &amp; Import Sample Stock
+                  </button>
+                  {cutover && (
+                    <button
+                      type="button"
+                      className="btn btn-neutral"
+                      onClick={() => { setForm(toFormState(cutover)); setEditing(false); }}
+                      disabled={busy}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
               </div>
               <form className="panel-body form-stack" onSubmit={handleSave}>
                 <div className="field-grid-2">
@@ -1379,9 +1490,19 @@ export default function App() {
               <section className="panel">
                 <div className="panel-head">
                   <h2 className="panel-title">Release Evidence Passport Dossiers ({passports.length})</h2>
-                  <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
-                    Capture Immutable Passport
-                  </button>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-neutral"
+                      onClick={() => window.print()}
+                      disabled={busy || passports.length === 0}
+                    >
+                      Print / Save PDF
+                    </button>
+                    <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
+                      Capture Immutable Passport
+                    </button>
+                  </div>
                 </div>
                 {passports.length === 0 ? (
                   <p className="empty-note">
@@ -1409,6 +1530,45 @@ export default function App() {
                       <div className="cert-kv">
                         <span className="cert-k">Coverage</span>
                         <span className="cert-v">{pp.findings?.length ?? 0} finding(s) · {pp.waves?.length ?? 0} wave(s)</span>
+                      </div>
+                      <div className="btn-row print-hide" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-neutral"
+                          onClick={() => handleDownloadPassportJson(pp)}
+                          disabled={busy}
+                        >
+                          Download JSON
+                        </button>
+                        {confirmPassportCommentId === pp.passportId ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-cobalt"
+                              disabled={busy}
+                              onClick={() => handlePostPassportComment(pp.passportId)}
+                            >
+                              Confirm Jira Comment
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-subtle"
+                              disabled={busy}
+                              onClick={() => setConfirmPassportCommentId('')}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-subtle"
+                            disabled={busy}
+                            onClick={() => setConfirmPassportCommentId(pp.passportId)}
+                          >
+                            Post Summary to Jira
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))
@@ -1696,11 +1856,28 @@ export default function App() {
             <div className="canvas">
               <section className="panel">
                 {filteredQueueItems.length === 0 ? (
-                  <p className="empty-note">
-                    {queue.items.length === 0
-                      ? 'No cutovers configured in this project yet. Enter a Jira issue key above to configure one.'
-                      : 'No cutovers match the current filter.'}
-                  </p>
+                  <div className="panel-body form-stack">
+                    <p className="empty-note" style={{ padding: 0 }}>
+                      {queue.items.length === 0
+                        ? `No cutovers configured in ${projectKey} yet. Enter any Jira issue key (for example ${projectKey}-1) in the bar above, or open a blank issue and click "Save & Import Sample Stock".`
+                        : 'No cutovers match the current filter.'}
+                    </p>
+                    {queue.items.length === 0 && (
+                      <div className="btn-row">
+                        <button
+                          type="button"
+                          className="btn btn-cobalt"
+                          disabled={busy}
+                          onClick={async () => {
+                            const key = (openKeyInput || `${projectKey}-1`).trim().toUpperCase();
+                            await openWorkspace(key);
+                          }}
+                        >
+                          Configure {openKeyInput ? openKeyInput.trim().toUpperCase() : `${projectKey}-1`} →
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
                   <div className="table-scroll">
                     <table className="data-table">
