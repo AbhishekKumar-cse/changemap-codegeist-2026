@@ -1,4 +1,36 @@
+import { computeCutoverEconomics } from '@changemap/domain/economics';
 import { detectPortfolioConflicts } from '@changemap/domain/portfolio-conflicts';
+
+const STREAM_EVENTS = [
+  {
+    eventId: 'evt-seed-102',
+    part: 'SNS-400',
+    lot: 'LOT-102',
+    revision: 'B',
+    site: 'Plant-2',
+    quantity: 50,
+    disposition: 'available',
+    unitCost: 52,
+    dailyBurnRate: 0,
+    version: 1,
+    outcome: 'applied',
+    processedAt: '2026-12-01T09:30:00Z',
+  },
+  {
+    eventId: 'evt-seed-101',
+    part: 'SNS-400',
+    lot: 'LOT-101',
+    revision: 'A',
+    site: 'Plant-1',
+    quantity: 12,
+    disposition: 'available',
+    unitCost: 48,
+    dailyBurnRate: 1.5,
+    version: 1,
+    outcome: 'applied',
+    processedAt: '2026-12-01T09:15:00Z',
+  },
+];
 
 const SAMPLE_ISSUES = {
   'PLAT-1': {
@@ -27,8 +59,8 @@ const SAMPLE_ISSUES = {
       ],
     },
     lots: [
-      { part: 'SNS-400', lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: 12, disposition: 'available', version: 0 },
-      { part: 'SNS-400', lot: 'LOT-102', revision: 'B', site: 'Plant-2', quantity: 50, disposition: 'available', version: 0 },
+      { part: 'SNS-400', lot: 'LOT-101', revision: 'A', site: 'Plant-1', quantity: 12, disposition: 'available', unitCost: 48, dailyBurnRate: 1.5, version: 0 },
+      { part: 'SNS-400', lot: 'LOT-102', revision: 'B', site: 'Plant-2', quantity: 50, disposition: 'available', unitCost: 52, dailyBurnRate: 0, version: 0 },
     ],
     documents: [{ id: '3833857', title: 'Assembly & Test SOP', reviewedRevision: 'A', url: 'https://one-atlas-eati.atlassian.net/wiki' }],
   },
@@ -156,6 +188,12 @@ export async function invokeBridge(fn, payload = {}) {
       };
     }
 
+    if (fn === 'listStreamEvents') {
+      const part = payload?.part || '';
+      const items = part ? STREAM_EVENTS.filter((e) => e.part === part) : STREAM_EVENTS;
+      return { part: part || null, events: items.slice(0, payload?.limit ?? 12) };
+    }
+
     if (fn === 'getConnectionsHealth') {
       return { siteUrl: 'https://one-atlas-eati.atlassian.net', remoteInventory: { ok: true, message: 'Local Preview Mode' } };
     }
@@ -174,14 +212,57 @@ export async function invokeBridge(fn, payload = {}) {
       entry.cutover.signoffs = [...rest, { role: payload.role, fingerprint: payload.fingerprint, signedAt: now }];
       entry.cutover.history = [...entry.cutover.history, { at: now, summary: `${payload.role} sign-off recorded` }];
     } else if (fn === 'importInventoryCsv') {
-      const lines = payload.csv.trim().split(/\r?\n/).slice(1).filter(Boolean);
-      entry.lots = lines.map((line) => {
-        const [part, revision, lot, site, quantity, disposition] = line.split(',').map((s) => s.trim());
-        return { part, revision, lot, site, quantity: Number(quantity), disposition, version: 0 };
+      const lines = payload.csv.trim().split(/\r?\n/).filter(Boolean);
+      const cols = (lines[0] || '').split(',').map((s) => s.trim().toLowerCase());
+      const rows = lines.slice(1);
+      entry.lots = rows.map((line) => {
+        const parts = line.split(',').map((s) => s.trim());
+        const obj = Object.fromEntries(cols.map((c, idx) => [c, parts[idx]]));
+        return {
+          part: obj.part,
+          revision: obj.revision,
+          lot: obj.lot,
+          site: obj.site,
+          quantity: Number(obj.quantity),
+          disposition: obj.disposition,
+          unitCost: Number(obj.unitcost ?? obj.unit_cost ?? 0) || 0,
+          dailyBurnRate: Number(obj.dailyburnrate ?? obj.daily_burn_rate ?? 0) || 0,
+          version: 0,
+        };
       });
     } else if (fn === 'publishInventoryEvent') {
       const rest = entry.lots.filter((l) => l.lot !== payload.lot);
-      entry.lots = [...rest, { part: payload.part, lot: payload.lot, revision: payload.revision, site: payload.site, quantity: payload.quantity, disposition: payload.disposition, version: payload.version }];
+      const prev = entry.lots.find((l) => l.lot === payload.lot);
+      const unitCost = payload.unitCost !== undefined ? Number(payload.unitCost) : (prev?.unitCost ?? 0);
+      const dailyBurnRate = payload.dailyBurnRate !== undefined ? Number(payload.dailyBurnRate) : (prev?.dailyBurnRate ?? 0);
+      entry.lots = [
+        ...rest,
+        {
+          part: payload.part,
+          lot: payload.lot,
+          revision: payload.revision,
+          site: payload.site,
+          quantity: payload.quantity,
+          disposition: payload.disposition,
+          unitCost,
+          dailyBurnRate,
+          version: payload.version,
+        },
+      ];
+      STREAM_EVENTS.unshift({
+        eventId: payload.eventId || `evt-${Date.now()}`,
+        part: payload.part,
+        lot: payload.lot,
+        revision: payload.revision,
+        site: payload.site,
+        quantity: payload.quantity,
+        disposition: payload.disposition,
+        unitCost,
+        dailyBurnRate,
+        version: payload.version,
+        outcome: 'applied',
+        processedAt: now,
+      });
     } else if (fn === 'runWhatIf') {
       const mut = payload.mutations ?? {};
       const lotMap = new Map((mut.lotUpdates ?? []).map((u) => [u.lot, u]));
@@ -231,9 +312,11 @@ export async function invokeBridge(fn, payload = {}) {
     }
 
     const evaluation = evalPreview(entry.cutover, entry.lots, entry.issue.linkedIssues, entry.documents, entry.cutover.signoffs);
+    const economics = computeCutoverEconomics({ change: entry.cutover?.change ?? null, lots: entry.lots });
     return {
       ...entry,
       evaluation,
+      economics,
       graph: { available: true, reason: '', connections: [{ kind: 'owner', label: 'Abhishek Kumar', source: 'Teamwork Graph' }] },
       impactGraph: {
         nodes: [

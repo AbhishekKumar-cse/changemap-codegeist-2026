@@ -77,6 +77,18 @@ export function parseInventoryCsv(text) {
       errors.push(`Row ${line}: quantity must be a non-negative integer`);
       continue;
     }
+    const rawCost = data.unitcost ?? data.unit_cost;
+    const unitCost = rawCost === undefined || rawCost === '' ? 0 : Number(rawCost);
+    if (!Number.isFinite(unitCost) || unitCost < 0) {
+      errors.push(`Row ${line}: unitCost must be a non-negative number`);
+      continue;
+    }
+    const rawBurn = data.dailyburnrate ?? data.daily_burn_rate;
+    const dailyBurnRate = rawBurn === undefined || rawBurn === '' ? 0 : Number(rawBurn);
+    if (!Number.isFinite(dailyBurnRate) || dailyBurnRate < 0) {
+      errors.push(`Row ${line}: dailyBurnRate must be a non-negative number`);
+      continue;
+    }
     const disposition = data.disposition.toLowerCase();
     if (!DISPOSITIONS.has(disposition)) {
       errors.push(`Row ${line}: unknown disposition ${data.disposition}`);
@@ -95,6 +107,8 @@ export function parseInventoryCsv(text) {
       site: data.site,
       quantity,
       disposition,
+      unitCost,
+      dailyBurnRate,
       version: 0,
     });
   }

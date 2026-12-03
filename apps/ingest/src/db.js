@@ -17,7 +17,10 @@ export function createInventoryStore({ pool, cache = null }) {
     }
 
     const { rows } = await pool.query(
-      `SELECT part, revision, lot, site, quantity, disposition, version, updated_at AS "updatedAt"
+      `SELECT part, revision, lot, site, quantity, disposition, version,
+              unit_cost::float8 AS "unitCost",
+              daily_burn_rate::float8 AS "dailyBurnRate",
+              updated_at AS "updatedAt"
        FROM inventory_lots
        WHERE installation_id = $1 AND part = $2
        ORDER BY lot ASC`,
@@ -27,6 +30,29 @@ export function createInventoryStore({ pool, cache = null }) {
     if (cache) {
       await cache.set(installationId, part, rows);
     }
+    return rows;
+  }
+
+  async function listEvents(installationId, part = null, limit = 15) {
+    const safeLimit = Math.min(25, Math.max(1, Number(limit) || 15));
+    const params = part ? [installationId, part, safeLimit] : [installationId, safeLimit];
+    const whereClause = part
+      ? 'WHERE installation_id = $1 AND part = $2'
+      : 'WHERE installation_id = $1';
+    const limitParam = part ? '$3' : '$2';
+
+    const { rows } = await pool.query(
+      `SELECT event_id AS "eventId", part, lot, revision, site, quantity, disposition, version,
+              unit_cost::float8 AS "unitCost",
+              daily_burn_rate::float8 AS "dailyBurnRate",
+              outcome,
+              processed_at AS "processedAt"
+       FROM inventory_events
+       ${whereClause}
+       ORDER BY processed_at DESC
+       LIMIT ${limitParam}`,
+      params,
+    );
     return rows;
   }
 
@@ -46,8 +72,8 @@ export function createInventoryStore({ pool, cache = null }) {
       for (const record of records) {
         await client.query(
           `INSERT INTO inventory_lots (
-             installation_id, part, lot, revision, site, quantity, disposition, version, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, NOW())`,
+             installation_id, part, lot, revision, site, quantity, disposition, unit_cost, daily_burn_rate, version, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, NOW())`,
           [
             installationId,
             record.part,
@@ -56,6 +82,8 @@ export function createInventoryStore({ pool, cache = null }) {
             record.site,
             record.quantity,
             record.disposition,
+            Number(record.unitCost || 0),
+            Number(record.dailyBurnRate || 0),
           ],
         );
       }
@@ -115,8 +143,8 @@ export function createInventoryStore({ pool, cache = null }) {
         outcome = 'applied';
         await client.query(
           `INSERT INTO inventory_lots (
-             installation_id, part, lot, revision, site, quantity, disposition, version, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+             installation_id, part, lot, revision, site, quantity, disposition, version, unit_cost, daily_burn_rate, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
            ON CONFLICT (installation_id, part, lot)
            DO UPDATE SET
              revision = EXCLUDED.revision,
@@ -124,6 +152,8 @@ export function createInventoryStore({ pool, cache = null }) {
              quantity = EXCLUDED.quantity,
              disposition = EXCLUDED.disposition,
              version = EXCLUDED.version,
+             unit_cost = EXCLUDED.unit_cost,
+             daily_burn_rate = EXCLUDED.daily_burn_rate,
              updated_at = NOW()`,
           [
             installationId,
@@ -134,14 +164,16 @@ export function createInventoryStore({ pool, cache = null }) {
             event.quantity,
             event.disposition,
             event.version,
+            Number(event.unitCost || 0),
+            Number(event.dailyBurnRate || 0),
           ],
         );
       }
 
       await client.query(
         `INSERT INTO inventory_events (
-           installation_id, event_id, part, lot, revision, site, quantity, disposition, version, outcome
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           installation_id, event_id, part, lot, revision, site, quantity, disposition, version, unit_cost, daily_burn_rate, outcome
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (installation_id, event_id) DO NOTHING`,
         [
           installationId,
@@ -153,6 +185,8 @@ export function createInventoryStore({ pool, cache = null }) {
           event.quantity,
           event.disposition,
           event.version,
+          Number(event.unitCost || 0),
+          Number(event.dailyBurnRate || 0),
           outcome,
         ],
       );
@@ -177,6 +211,7 @@ export function createInventoryStore({ pool, cache = null }) {
 
   return {
     list,
+    listEvents,
     importSnapshot,
     applyEvent,
   };

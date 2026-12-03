@@ -39,6 +39,15 @@ export function createApp({ verifyFit, inventory, publisher, checkReadiness = nu
     return { part, lots };
   });
 
+  app.get('/v1/inventory/events', { preHandler: authenticate }, async (request) => {
+    const part = partFromQuery(request.query);
+    const limit = request.query?.limit ? Number(request.query.limit) : 15;
+    const events = inventory.listEvents
+      ? await inventory.listEvents(request.installationId, part, limit)
+      : [];
+    return { part, events };
+  });
+
   app.post('/v1/inventory/import', { preHandler: authenticate }, async (request, reply) => {
     if (typeof request.body?.csv !== 'string') {
       return reply.code(400).send({ error: 'CSV text is required' });

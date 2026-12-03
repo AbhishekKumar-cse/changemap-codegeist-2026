@@ -5,6 +5,7 @@ import { createChangeIndex } from './change-index.js';
 import { createCutoverService } from './cutover-service.js';
 import { createRovoActions } from './rovo-actions.js';
 import { createTeamworkGraphClient } from './teamwork-graph.js';
+import { createWorkflowValidator } from './workflow-validator.js';
 
 const ResolverClass = Resolver.default ?? Resolver;
 const resolver = new ResolverClass();
@@ -120,6 +121,22 @@ const inventoryClient = {
       throw new Error(`Remote inventory returned ${response.status}`);
     }
     return response.json();
+  },
+  async listEvents(part, limit = 15) {
+    try {
+      const qs = new URLSearchParams();
+      if (part) qs.set('part', part);
+      qs.set('limit', String(limit));
+      const response = await invokeRemote('changemap-ingest', {
+        path: `/v1/inventory/events?${qs.toString()}`,
+        method: 'GET',
+        headers: tunnelHeaders,
+      });
+      if (!response.ok) return { part: part || null, events: [] };
+      return response.json();
+    } catch {
+      return { part: part || null, events: [] };
+    }
   },
   async importCsv(csv) {
     const response = await invokeRemote('changemap-ingest', {
@@ -257,6 +274,7 @@ resolver.define('runWhatIf', ({ context, payload }) => service.runWhatIf(context
 resolver.define('saveWave', ({ context, payload }) => service.saveWave(contextWithIssue(context, payload), payload));
 resolver.define('capturePassport', ({ context, payload }) => service.capturePassport(contextWithIssue(context, payload)));
 resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(contextWithIssue(context, payload), payload));
+resolver.define('listStreamEvents', async ({ payload }) => inventoryClient.listEvents(payload?.part || '', payload?.limit ?? 12));
 
 resolver.define('postPassportComment', async ({ context, payload }) => {
   if (payload?.confirm !== true) {
@@ -324,4 +342,10 @@ export async function simulateCutoverWhatIf(payload, context) {
 
 export async function getPortfolioConflicts(payload, context) {
   return rovoActions.getPortfolioConflicts(payload, context);
+}
+
+const workflowValidator = createWorkflowValidator(service);
+
+export async function validateCutoverTransition(event, context) {
+  return workflowValidator(event, context);
 }

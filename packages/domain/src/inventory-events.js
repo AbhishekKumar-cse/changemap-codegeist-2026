@@ -16,6 +16,14 @@ export function validateInventoryEvent(event) {
   if (!DISPOSITIONS.has(event.disposition)) {
     throw new Error(`Unknown disposition ${event.disposition}`);
   }
+  const unitCost = event.unitCost === undefined || event.unitCost === '' ? 0 : Number(event.unitCost);
+  if (!Number.isFinite(unitCost) || unitCost < 0) {
+    throw new Error('Event unitCost must be a non-negative number');
+  }
+  const dailyBurnRate = event.dailyBurnRate === undefined || event.dailyBurnRate === '' ? 0 : Number(event.dailyBurnRate);
+  if (!Number.isFinite(dailyBurnRate) || dailyBurnRate < 0) {
+    throw new Error('Event dailyBurnRate must be a non-negative number');
+  }
   return {
     eventId: event.eventId,
     part: event.part,
@@ -24,6 +32,8 @@ export function validateInventoryEvent(event) {
     site: event.site,
     quantity: event.quantity,
     disposition: event.disposition,
+    unitCost,
+    dailyBurnRate,
     version: event.version,
   };
 }

@@ -783,6 +783,44 @@ a:hover {
 .flow-node.tone-warning:hover { border-color: var(--warn); }
 .flow-node.tone-success { border-color: #7ee2b8; }
 .flow-node.tone-success:hover { border-color: var(--ok); }
+.flow-node.sim-preview {
+  border-style: dashed;
+  border-color: #0c66e4;
+  background: #f5f9ff;
+}
+
+.econ-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-soft);
+}
+
+.econ-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.econ-label {
+  font-size: 11px;
+  color: var(--ink-subtle);
+}
+
+.econ-val {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.autosync-btn.active {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
 
 .flow-node-title {
   font-size: 13.5px;

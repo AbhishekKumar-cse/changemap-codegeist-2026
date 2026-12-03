@@ -13,6 +13,11 @@ modules:
         function: panel-resolver
       title: ChangeMap
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:workflowValidator:
+    - key: cutover-gate-validator
+      name: ChangeMap Cutover Readiness Gate
+      description: Prevents transitioning configured engineering cutover issues until inventory blockers and role sign-offs are clear.
+      function: cutover-validator-fn
   rovo:agent:
     - key: changemap-cutover-agent
       name: ChangeMap Cutover Reviewer
@@ -112,6 +117,8 @@ modules:
       handler: index.simulateCutoverWhatIf
     - key: portfolio-conflicts-fn
       handler: index.getPortfolioConflicts
+    - key: cutover-validator-fn
+      handler: index.validateCutoverTransition
 resources:
   - key: changemap-ui
     path: static/dist

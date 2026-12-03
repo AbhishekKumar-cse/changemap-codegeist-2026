@@ -1,6 +1,7 @@
 import {
   buildImpactGraph,
   capturePassportSnapshot,
+  computeCutoverEconomics,
   createCutoverRecord,
   cutoverStorageKey,
   evaluateCutover,
@@ -181,6 +182,7 @@ export function createCutoverService({
           findings: [],
           reviews: [],
         },
+        economics: computeCutoverEconomics({ change: null, lots: [] }),
         inventoryConnected: false,
         inventoryError: '',
       };
@@ -200,6 +202,7 @@ export function createCutoverService({
       inventoryState,
     });
     const evaluation = evaluateCutover(record.change, evidence, record.signoffs);
+    const economics = computeCutoverEconomics({ change: record.change, lots: inventoryState.lots });
     const impactGraph = buildImpactGraph({
       change: record.change,
       lots: inventoryState.lots,
@@ -229,6 +232,7 @@ export function createCutoverService({
       impactGraph,
       sourceObservations,
       evaluation,
+      economics,
       inventoryConnected: inventoryState.inventoryConnected,
       inventoryError: inventoryState.inventoryError,
     };

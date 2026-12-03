@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
+    "./economics": "./src/economics.js",
     "./portfolio-conflicts": "./src/portfolio-conflicts.js"
   }
 }

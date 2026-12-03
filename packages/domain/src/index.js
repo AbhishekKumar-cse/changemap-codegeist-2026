@@ -1,3 +1,4 @@
+export { computeCutoverEconomics } from './economics.js';
 export { parseInventoryCsv } from './inventory-csv.js';
 export { applyInventoryEvent, validateInventoryEvent } from './inventory-events.js';
 export { evaluateCutover, fingerprintForRole, POLICY_VERSION } from './cutover.js';

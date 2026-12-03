@@ -38,8 +38,8 @@ const REVIEW_STATUS_LABELS = {
 };
 
 const SAMPLE_CSVS = {
-  'SNS-400': 'part,revision,lot,site,quantity,disposition\nSNS-400,A,LOT-101,Plant-1,12,available\nSNS-400,B,LOT-102,Plant-2,50,available',
-  'VLV-210': 'part,revision,lot,site,quantity,disposition\nVLV-210,R1,LOT-21,Plant-1,8,available\nVLV-210,R2,LOT-22,Plant-2,20,available',
+  'SNS-400': 'part,revision,lot,site,quantity,disposition,unitCost,dailyBurnRate\nSNS-400,A,LOT-101,Plant-1,12,available,48,1.5\nSNS-400,B,LOT-102,Plant-2,50,available,52,0',
+  'VLV-210': 'part,revision,lot,site,quantity,disposition,unitCost,dailyBurnRate\nVLV-210,R1,LOT-21,Plant-1,8,available,95,0.5\nVLV-210,R2,LOT-22,Plant-2,20,available,102,0',
 };
 
 function toFormState(cutover) {
@@ -143,10 +143,20 @@ function WorkspaceSkeleton() {
   );
 }
 
-function ReadinessGauge({ cutover, lots, issue, documents, evaluation, validSignoffs, totalRoles, oldAvailableLots }) {
-  const openIssues = (issue?.linkedIssues ?? []).filter((l) => !l.resolved).length;
-  const pendingDocs = documents.filter((d) => d.unavailable || d.reviewedRevision !== cutover.change.toRevision).length;
-  const stockScore = oldAvailableLots === 0 ? 2 : lots.some((l) => l.disposition === 'quarantined') ? 1 : 0;
+function ReadinessGauge({ cutover, lots, issue, documents, evaluation, validSignoffs, totalRoles, oldAvailableLots, simPreview }) {
+  const simFindings = simPreview?.evaluation?.findings;
+  const activeEval = simPreview ? simPreview.evaluation : evaluation;
+  const simStockClear = simPreview && simFindings
+    ? !simFindings.some((f) => f.type.includes('stock') && f.severity === 'blocker')
+    : false;
+
+  const openIssues = simPreview && simFindings
+    ? simFindings.filter((f) => f.type === 'open-work').length
+    : (issue?.linkedIssues ?? []).filter((l) => !l.resolved).length;
+  const pendingDocs = simPreview && simFindings
+    ? simFindings.filter((f) => f.type === 'document-review').length
+    : documents.filter((d) => d.unavailable || d.reviewedRevision !== cutover.change.toRevision).length;
+  const stockScore = simStockClear || oldAvailableLots === 0 ? 2 : lots.some((l) => l.disposition === 'quarantined') ? 1 : 0;
   const issueScore = openIssues === 0 ? 1 : 0;
   const docScore = documents.length === 0 || pendingDocs === 0 ? 1 : 0;
   const signScore = totalRoles > 0 ? Math.round((validSignoffs / totalRoles) * 2) : 0;
@@ -157,15 +167,17 @@ function ReadinessGauge({ cutover, lots, issue, documents, evaluation, validSign
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - pct / 100);
   const strokeColor =
-    evaluation?.verdict === 'ready-for-human-approval'
+    activeEval?.verdict === 'ready-for-human-approval'
       ? '#22a06b'
-      : evaluation?.verdict === 'blocked'
+      : activeEval?.verdict === 'blocked'
         ? '#e2483d'
         : '#0c66e4';
 
-  const oldUnits = lots
-    .filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0 && l.disposition === 'available')
-    .reduce((s, l) => s + Number(l.quantity || 0), 0);
+  const oldUnits = simStockClear
+    ? 0
+    : lots
+        .filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0 && l.disposition === 'available')
+        .reduce((s, l) => s + Number(l.quantity || 0), 0);
 
   return (
     <div className="card gauge-card">
@@ -180,19 +192,22 @@ function ReadinessGauge({ cutover, lots, issue, documents, evaluation, validSign
             fill="none"
             stroke={strokeColor}
             strokeWidth="9"
+            strokeDasharray={simPreview ? '6 4' : circumference}
             strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={offset}
+            strokeDashoffset={simPreview ? 0 : offset}
           />
         </svg>
         <div className="gauge-center">
           <span className="gauge-pct">{pct}%</span>
-          <span className="gauge-frac">{earned} of 6</span>
+          <span className="gauge-frac">{simPreview ? 'Sim' : `${earned} of 6`}</span>
         </div>
       </div>
 
       <div className="gauge-breakdown">
-        <h2 className="gauge-heading">Cutover Readiness Score</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <h2 className="gauge-heading">Cutover Readiness Score</h2>
+          {simPreview && <StatusPill tone="brand">Simulated</StatusPill>}
+        </div>
         <div className="gauge-row">
           <span style={{ color: 'var(--ink-muted)' }}>Old-rev stock cleared</span>
           <strong style={{ color: oldUnits > 0 ? 'var(--danger)' : 'var(--ok)' }}>
@@ -216,18 +231,53 @@ function ReadinessGauge({ cutover, lots, issue, documents, evaluation, validSign
   );
 }
 
-function BlastRadiusGraph({ cutover, lots, documents, issue, waves, validSignoffs, totalRoles, blockersCount, onNavigate }) {
+function BlastRadiusGraph({
+  cutover,
+  lots,
+  documents,
+  issue,
+  waves,
+  validSignoffs,
+  totalRoles,
+  blockersCount,
+  simPreview,
+  onExitSimPreview,
+  onNavigate,
+}) {
+  const activeEval = simPreview?.evaluation;
+  const simLotsCleared = simPreview && activeEval
+    ? !activeEval.findings.some((f) => f.type.includes('stock') && f.severity === 'blocker')
+    : false;
   const oldLot = lots.find((l) => l.revision === cutover.change.fromRevision && l.quantity > 0);
   const newLot = lots.find((l) => l.revision === cutover.change.toRevision);
   const heldWave = waves.find((w) => w.status === 'held');
-  const openJira = (issue?.linkedIssues ?? []).filter((li) => !li.resolved).length;
-  const leftTopTone = oldLot ? (oldLot.disposition === 'available' ? 'danger' : 'warning') : 'success';
+  const effectiveOpenJira = simPreview && activeEval
+    ? activeEval.findings.filter((f) => f.type === 'open-work').length
+    : (issue?.linkedIssues ?? []).filter((li) => !li.resolved).length;
+  const effectiveBlockers = simPreview && activeEval ? simPreview.simulatedBlockerCount : blockersCount;
+  const leftTopTone = simLotsCleared
+    ? 'success'
+    : oldLot
+      ? (oldLot.disposition === 'available' ? 'danger' : 'warning')
+      : 'success';
 
   return (
     <section className="card" aria-label="Interactive change impact graph">
       <div className="card-head">
-        <h2 className="card-title">Interactive Change Impact Graph</h2>
-        <span className="card-subtitle">Click any node to inspect stock, plant waves, or sign-offs</span>
+        <div className="btn-row">
+          <h2 className="card-title">Interactive Change Impact Graph</h2>
+          {simPreview && (
+            <StatusPill tone="brand">Simulation Preview Overlay</StatusPill>
+          )}
+        </div>
+        <div className="btn-row">
+          {simPreview && (
+            <button type="button" className="btn btn-subtle btn-sm" onClick={onExitSimPreview}>
+              Exit Sim Preview
+            </button>
+          )}
+          <span className="card-subtitle">Click any node to inspect stock, plant waves, or sign-offs</span>
+        </div>
       </div>
 
       <div className="flow-canvas">
@@ -235,19 +285,31 @@ function BlastRadiusGraph({ cutover, lots, documents, issue, waves, validSignoff
         <div className="flow-col">
           <button
             type="button"
-            className={`flow-node tone-${leftTopTone}`}
+            className={`flow-node tone-${leftTopTone} ${simPreview ? 'sim-preview' : ''}`}
             onClick={() => onNavigate('inventory', oldLot?.lot)}
           >
             <div>
               <StatusPill tone={leftTopTone}>
-                {oldLot ? (oldLot.disposition === 'available' ? 'Blocker · Old-Rev Stock' : `Check · ${oldLot.disposition}`) : 'Clear · Old-Rev Stock'}
+                {simLotsCleared
+                  ? 'Simulated Clear'
+                  : oldLot
+                    ? (oldLot.disposition === 'available' ? 'Blocker · Old-Rev Stock' : `Check · ${oldLot.disposition}`)
+                    : 'Clear · Old-Rev Stock'}
               </StatusPill>
             </div>
             <span className="flow-node-title">
-              {oldLot ? `${oldLot.lot} · ${oldLot.quantity} units Rev ${oldLot.revision}` : `No Rev ${cutover.change.fromRevision} remaining`}
+              {simLotsCleared
+                ? `${oldLot?.lot || 'Old-Rev'} simulated consumed`
+                : oldLot
+                  ? `${oldLot.lot} · ${oldLot.quantity} units Rev ${oldLot.revision}`
+                  : `No Rev ${cutover.change.fromRevision} remaining`}
             </span>
             <span className="flow-node-sub">
-              {oldLot ? `${oldLot.disposition} at ${oldLot.site}` : 'Source inventory clear'}
+              {simLotsCleared
+                ? 'Dry-run clearance previewed'
+                : oldLot
+                  ? `${oldLot.disposition} at ${oldLot.site}`
+                  : 'Source inventory clear'}
             </span>
           </button>
 
@@ -297,9 +359,9 @@ function BlastRadiusGraph({ cutover, lots, documents, issue, waves, validSignoff
           <path d="M4 68 C 32 68, 32 30, 62 30" stroke={heldWave ? '#e59500' : '#22a06b'} strokeWidth="2" />
           <path
             d="M4 68 C 32 68, 32 106, 62 106"
-            stroke={blockersCount > 0 ? '#e2483d' : '#0c66e4'}
+            stroke={effectiveBlockers > 0 ? '#e2483d' : '#0c66e4'}
             strokeWidth="2"
-            strokeDasharray={blockersCount > 0 ? '4 3' : undefined}
+            strokeDasharray={effectiveBlockers > 0 ? '4 3' : undefined}
           />
           <circle cx="4" cy="68" r="3.5" fill="#0c66e4" />
         </svg>
@@ -324,19 +386,19 @@ function BlastRadiusGraph({ cutover, lots, documents, issue, waves, validSignoff
 
           <button
             type="button"
-            className={`flow-node tone-${blockersCount > 0 ? 'danger' : validSignoffs === totalRoles ? 'success' : 'brand'}`}
+            className={`flow-node tone-${effectiveBlockers > 0 ? 'danger' : validSignoffs === totalRoles ? 'success' : 'brand'} ${simPreview ? 'sim-preview' : ''}`}
             onClick={() => onNavigate('signoffs')}
           >
             <div>
-              <StatusPill tone={blockersCount > 0 ? 'danger' : validSignoffs === totalRoles ? 'success' : 'brand'}>
-                Release Gate · {validSignoffs}/{totalRoles} Signed
+              <StatusPill tone={effectiveBlockers > 0 ? 'danger' : validSignoffs === totalRoles ? 'success' : 'brand'}>
+                {simPreview ? 'Simulated Gate · ' : 'Release Gate · '}{validSignoffs}/{totalRoles} Signed
               </StatusPill>
             </div>
             <span className="flow-node-title">
               {validSignoffs === totalRoles ? 'All roles signed' : `${totalRoles - validSignoffs} role signature(s) open`}
             </span>
             <span className="flow-node-sub">
-              {openJira} open Jira dep · {documents.length} Confluence doc(s)
+              {effectiveOpenJira} open Jira dep · {documents.length} Confluence doc(s)
             </span>
           </button>
         </div>
@@ -485,17 +547,23 @@ export default function App() {
   const [tab, setTab] = useState('overview');
   const [form, setForm] = useState(() => toFormState(null));
   const [csvText, setCsvText] = useState(SAMPLE_CSVS['SNS-400']);
-  const [drawerTab, setDrawerTab] = useState(null); // null | 'event' | 'csv'
+  const [drawerTab, setDrawerTab] = useState(null); // null | 'event' | 'csv' | 'stream'
+  const [streamEvents, setStreamEvents] = useState([]);
+  const [autoSync, setAutoSync] = useState(false);
   const [eventForm, setEventForm] = useState({
     lot: 'LOT-101',
     revision: 'A',
     site: 'Plant-1',
     quantity: '0',
     disposition: 'consumed',
+    unitCost: '48',
+    dailyBurnRate: '1.5',
     version: '1',
   });
 
   const [whatIfResult, setWhatIfResult] = useState(null);
+  const [previewOnGraph, setPreviewOnGraph] = useState(false);
+  const [confirmSimTasks, setConfirmSimTasks] = useState(false);
   const [simLotId, setSimLotId] = useState('LOT-101');
   const [simLotDisp, setSimLotDisp] = useState('consumed');
   const [simResolveAllIssues, setSimResolveAllIssues] = useState(true);
@@ -578,6 +646,32 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawerTab, switcherOpen]);
+
+  useEffect(() => {
+    if (!autoSync || viewMode !== 'workspace' || !selectedIssueKey || editing || busy) return undefined;
+    const timer = setInterval(async () => {
+      try {
+        const next = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
+        setState(next);
+        if (next?.cutover?.change?.part) {
+          const ev = await invokeBridge('listStreamEvents', { part: next.cutover.change.part, limit: 12 });
+          setStreamEvents(ev?.events ?? []);
+        }
+      } catch {
+        // Silent background poll skip on transient error
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [autoSync, viewMode, selectedIssueKey, editing, busy]);
+
+  async function loadStreamEvents(partName) {
+    try {
+      const res = await invokeBridge('listStreamEvents', { part: partName || cutover?.change?.part || '', limit: 12 });
+      setStreamEvents(res?.events ?? []);
+    } catch {
+      setStreamEvents([]);
+    }
+  }
 
   function flashToast(message) {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -761,11 +855,14 @@ export default function App() {
         site: eventForm.site.trim(),
         quantity: Number(eventForm.quantity),
         disposition: eventForm.disposition,
+        unitCost: Number(eventForm.unitCost || 0),
+        dailyBurnRate: Number(eventForm.dailyBurnRate || 0),
         version: Number(eventForm.version),
       });
       await new Promise((resolve) => setTimeout(resolve, 450));
       const refreshed = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
       setState(refreshed);
+      await loadStreamEvents(cutover.change.part);
       setDrawerTab(null);
       flashToast(`Kafka event projected for ${eventForm.lot} (v${eventForm.version})`);
     } catch (reason) {
@@ -830,6 +927,30 @@ export default function App() {
       flashToast('Captured immutable Change Passport snapshot');
     } catch (reason) {
       setError(reason.message ?? 'Could not capture Passport');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateTasksFromSim() {
+    const missingRoles = ['production', 'quality', 'documentation'].filter((r) => !cutover?.reviewTasks?.[r]?.key);
+    if (missingRoles.length === 0) {
+      setConfirmSimTasks(false);
+      flashToast('All reviewer tasks already exist');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      let latest = state;
+      for (const role of missingRoles) {
+        latest = await invokeBridge('createReviewTask', { issueKey: selectedIssueKey, role, confirm: true });
+      }
+      setState(latest);
+      setConfirmSimTasks(false);
+      flashToast(`Created ${missingRoles.length} Jira review task(s) from simulation plan`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not create review tasks');
     } finally {
       setBusy(false);
     }
@@ -1021,6 +1142,16 @@ export default function App() {
               <button type="button" className={`pill-tab ${drawerTab === 'csv' ? 'active' : ''}`} onClick={() => setDrawerTab('csv')}>
                 Import CSV Baseline
               </button>
+              <button
+                type="button"
+                className={`pill-tab ${drawerTab === 'stream' ? 'active' : ''}`}
+                onClick={() => {
+                  setDrawerTab('stream');
+                  loadStreamEvents(cutover.change.part);
+                }}
+              >
+                Recent Stream Events
+              </button>
             </div>
           </div>
 
@@ -1042,6 +1173,8 @@ export default function App() {
                           site: oldLot.site,
                           quantity: '0',
                           disposition: 'consumed',
+                          unitCost: String(oldLot.unitCost ?? 48),
+                          dailyBurnRate: String(oldLot.dailyBurnRate ?? 1.5),
                           version: String((oldLot.version ?? 0) + 1),
                         })}
                       >
@@ -1081,6 +1214,14 @@ export default function App() {
                     <span className="field-label">Monotonic Version</span>
                     <input className="input mono" required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} />
                   </label>
+                  <label className="field">
+                    <span className="field-label">Unit Cost (USD)</span>
+                    <input className="input mono" type="number" min="0" step="0.01" value={eventForm.unitCost} onChange={(e) => setEventForm({ ...eventForm, unitCost: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Daily Burn Rate (u/day)</span>
+                    <input className="input mono" type="number" min="0" step="0.1" value={eventForm.dailyBurnRate} onChange={(e) => setEventForm({ ...eventForm, dailyBurnRate: e.target.value })} />
+                  </label>
                 </div>
 
                 <div className="btn-row" style={{ marginTop: 6 }}>
@@ -1113,6 +1254,32 @@ export default function App() {
                   </button>
                 </div>
               </form>
+            )}
+
+            {drawerTab === 'stream' && (
+              <div className="form-stack">
+                <div className="btn-row" style={{ justifyContent: 'space-between' }}>
+                  <span className="card-subtitle">Recent ingested events for <strong className="mono">{cutover.change.part}</strong></span>
+                  <button type="button" className="btn btn-neutral btn-sm" onClick={() => loadStreamEvents(cutover.change.part)} disabled={busy}>
+                    Refresh Feed
+                  </button>
+                </div>
+                {streamEvents.length === 0 ? (
+                  <p className="empty-note" style={{ paddingLeft: 0 }}>No Kafka inventory events recorded yet for this part.</p>
+                ) : (
+                  streamEvents.map((ev) => (
+                    <div className="card" key={ev.eventId} style={{ boxShadow: 'none', border: '1px solid var(--border-soft)' }}>
+                      <div className="card-body" style={{ padding: '10px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                        <div className="action-row-main">
+                          <span className="action-row-title mono">{ev.lot} · {ev.quantity}u ({ev.disposition})</span>
+                          <span className="action-row-sub mono">{ev.eventId} · {ev.site} · v{ev.version}</span>
+                        </div>
+                        <StatusPill tone={ev.outcome === 'applied' ? 'success' : 'warning'}>{ev.outcome}</StatusPill>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             )}
           </div>
         </aside>
@@ -1154,12 +1321,38 @@ export default function App() {
             </div>
 
             {cutover && (
-              <div className="meta-chip-row">
-                <span className="meta-chip">Part: <strong className="mono">{cutover.change.part}</strong></span>
-                <span className="meta-chip">Transition: <strong>Rev {cutover.change.fromRevision} → {cutover.change.toRevision}</strong></span>
-                <span className="meta-chip">Effective: <strong>{cutover.change.effectiveDate || 'TBD'}</strong></span>
-                <span className="meta-chip">Plants: <strong>{cutover.change.sites.join(', ') || '—'}</strong></span>
-              </div>
+              <>
+                <div className="meta-chip-row">
+                  <span className="meta-chip">Part: <strong className="mono">{cutover.change.part}</strong></span>
+                  <span className="meta-chip">Transition: <strong>Rev {cutover.change.fromRevision} → {cutover.change.toRevision}</strong></span>
+                  <span className="meta-chip">Effective: <strong>{cutover.change.effectiveDate || 'TBD'}</strong></span>
+                  <span className="meta-chip">Plants: <strong>{cutover.change.sites.join(', ') || '—'}</strong></span>
+                </div>
+                {state?.economics && (
+                  <div className="econ-strip" aria-label="Scrap exposure and burn-down forecast">
+                    <div className="econ-cell">
+                      <span className="econ-label">Scrap Exposure at Risk</span>
+                      <span className="econ-val mono" style={{ color: state.economics.scrapExposureUsd > 0 ? 'var(--warn)' : 'var(--ok)' }}>
+                        ${Number(state.economics.scrapExposureUsd || 0).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="econ-cell">
+                      <span className="econ-label">Old-Rev Units Remaining</span>
+                      <span className="econ-val mono">
+                        {state.economics.oldUnitsAtRisk}u
+                        {state.economics.daysUntilEffective !== null ? ` · ${state.economics.daysUntilEffective}d left` : ''}
+                      </span>
+                    </div>
+                    <div className="econ-cell">
+                      <span className="econ-label">Burn Rate vs Target</span>
+                      <span className="econ-val mono" style={{ color: state.economics.onTrack ? 'var(--ok)' : 'var(--danger)' }}>
+                        {state.economics.totalDailyBurnRate}/d
+                        {state.economics.requiredDailyBurn !== null ? ` vs ${state.economics.requiredDailyBurn}/d` : ''}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -1173,6 +1366,7 @@ export default function App() {
               validSignoffs={validSignoffs}
               totalRoles={totalRoles}
               oldAvailableLots={oldAvailableLots}
+              simPreview={previewOnGraph ? whatIfResult : null}
             />
           ) : (
             <div className="card hero-overview">
@@ -1304,6 +1498,8 @@ export default function App() {
               validSignoffs={validSignoffs}
               totalRoles={totalRoles}
               blockersCount={blockersCount}
+              simPreview={previewOnGraph ? whatIfResult : null}
+              onExitSimPreview={() => setPreviewOnGraph(false)}
               onNavigate={(nextTab, lotId) => {
                 if (lotId) setSimLotId(lotId);
                 setTab(nextTab);
@@ -1488,6 +1684,17 @@ export default function App() {
               <div className="card-head">
                 <h2 className="card-title">Live Inventory Projection · {cutover.change.part}</h2>
                 <div className="btn-row">
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => {
+                      setDrawerTab('stream');
+                      loadStreamEvents(cutover.change.part);
+                    }}
+                    disabled={busy}
+                  >
+                    Stream Feed
+                  </button>
                   <button type="button" className="btn btn-neutral btn-sm" onClick={() => setDrawerTab('csv')} disabled={busy}>
                     Import CSV
                   </button>
@@ -1538,7 +1745,10 @@ export default function App() {
 
             <section className="card">
               <div className="card-head">
-                <h2 className="card-title">{Icons.bolt} Counterfactual What-If Simulator</h2>
+                <div>
+                  <h2 className="card-title">{Icons.bolt} Counterfactual What-If Simulator</h2>
+                  <span className="card-subtitle">Preview how consuming old stock or resolving blockers shifts readiness without altering live inventory</span>
+                </div>
                 <StatusPill tone="brand">Dry-Run Only</StatusPill>
               </div>
 
@@ -1605,31 +1815,59 @@ export default function App() {
               </form>
 
               {whatIfResult ? (
-                <div className="diff-grid">
-                  <div className="diff-col">
-                    <span className="card-subtitle">Current Baseline</span>
-                    <div>
-                      <StatusPill tone={VERDICT_META[whatIfResult.baseVerdict]?.tone || 'neutral'}>
-                        {VERDICT_META[whatIfResult.baseVerdict]?.label || whatIfResult.baseVerdict}
-                      </StatusPill>
+                <>
+                  <div className="diff-grid">
+                    <div className="diff-col">
+                      <span className="card-subtitle">Current Baseline</span>
+                      <div>
+                        <StatusPill tone={VERDICT_META[whatIfResult.baseVerdict]?.tone || 'neutral'}>
+                          {VERDICT_META[whatIfResult.baseVerdict]?.label || whatIfResult.baseVerdict}
+                        </StatusPill>
+                      </div>
+                      <strong>{whatIfResult.baseBlockerCount} open blocker(s)</strong>
+                      <span className="card-subtitle">Live operational state</span>
                     </div>
-                    <strong>{whatIfResult.baseBlockerCount} open blocker(s)</strong>
-                    <span className="card-subtitle">Live operational state</span>
-                  </div>
 
-                  <div className={`diff-col ${whatIfResult.simulatedBlockerCount === 0 ? 'sim-ok' : 'sim-warn'}`}>
-                    <span className="card-subtitle">Simulated Outcome</span>
-                    <div>
-                      <StatusPill tone={VERDICT_META[whatIfResult.simulatedVerdict]?.tone || 'neutral'}>
-                        {VERDICT_META[whatIfResult.simulatedVerdict]?.label || whatIfResult.simulatedVerdict}
-                      </StatusPill>
+                    <div className={`diff-col ${whatIfResult.simulatedBlockerCount === 0 ? 'sim-ok' : 'sim-warn'}`}>
+                      <span className="card-subtitle">Simulated Outcome</span>
+                      <div>
+                        <StatusPill tone={VERDICT_META[whatIfResult.simulatedVerdict]?.tone || 'neutral'}>
+                          {VERDICT_META[whatIfResult.simulatedVerdict]?.label || whatIfResult.simulatedVerdict}
+                        </StatusPill>
+                      </div>
+                      <strong>{whatIfResult.simulatedBlockerCount} blocker(s) remaining</strong>
+                      <span className="card-subtitle">
+                        Delta: {whatIfResult.simulatedBlockerCount - whatIfResult.baseBlockerCount} blocker(s)
+                      </span>
                     </div>
-                    <strong>{whatIfResult.simulatedBlockerCount} blocker(s) remaining</strong>
-                    <span className="card-subtitle">
-                      Delta: {whatIfResult.simulatedBlockerCount - whatIfResult.baseBlockerCount} blocker(s)
-                    </span>
                   </div>
-                </div>
+                  <div className="card-footer-subtle">
+                    <button
+                      type="button"
+                      className="btn btn-neutral btn-sm"
+                      onClick={() => {
+                        setPreviewOnGraph(true);
+                        setTab('overview');
+                      }}
+                    >
+                      Preview on Flow Map →
+                    </button>
+                    {confirmSimTasks ? (
+                      <div className="btn-row">
+                        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleCreateTasksFromSim}>
+                          Confirm Jira Tasks
+                        </button>
+                        <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={() => setConfirmSimTasks(false)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button type="button" className="btn btn-dark btn-sm" disabled={busy} onClick={() => setConfirmSimTasks(true)}>
+                        Convert Plan to Jira Tasks
+                      </button>
+                    )}
+                  </div>
+                </>
               ) : (
                 <p className="empty-note">
                   Select a lot and disposition or click <strong>Clear All Blockers</strong> above to preview readiness impact without mutating live stock.
@@ -2052,9 +2290,23 @@ export default function App() {
 
           <div className="topbar-rhs">
             {viewMode === 'workspace' && issue && (
-              <button type="button" className="btn btn-subtle btn-sm" onClick={handleRefresh} disabled={busy}>
-                {busy ? 'Syncing…' : 'Sync'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`btn btn-neutral btn-sm autosync-btn ${autoSync ? 'active' : ''}`}
+                  aria-pressed={autoSync}
+                  onClick={() => {
+                    setAutoSync((v) => !v);
+                    flashToast(!autoSync ? 'Auto-Sync enabled (every 15s)' : 'Auto-Sync paused');
+                  }}
+                >
+                  <span className={`dot ${autoSync ? 'dot-success' : 'dot-neutral'}`} />
+                  Auto-Sync (15s)
+                </button>
+                <button type="button" className="btn btn-subtle btn-sm" onClick={handleRefresh} disabled={busy}>
+                  {busy ? 'Syncing…' : 'Sync'}
+                </button>
+              </>
             )}
             {viewMode === 'workspace' && cutover && !editing && (
               <>
@@ -2294,6 +2546,13 @@ export default function App() {
                   <span className="action-row-sub">Fail-open source adapters block sign-off whenever required evidence is inaccessible</span>
                 </div>
                 <StatusPill tone="brand">Configured</StatusPill>
+              </div>
+              <div className="action-row">
+                <div className="action-row-main">
+                  <span className="action-row-title">Jira Workflow Readiness Gate (jira:workflowValidator)</span>
+                  <span className="action-row-sub">Blocks releasing configured cutover issues until blockers and all 3 role attestations pass</span>
+                </div>
+                <StatusPill tone="success">Enforced</StatusPill>
               </div>
             </section>
           </div>
