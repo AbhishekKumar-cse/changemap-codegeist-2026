@@ -309,6 +309,72 @@ export async function invokeBridge(fn, payload = {}) {
       const targetId = payload.passportId || entry.cutover.passports?.[0]?.passportId || 'pp-preview';
       entry.cutover.history = [...entry.cutover.history, { at: now, summary: `Posted Passport ${targetId} summary to ${entry.issue.key}` }];
       return { posted: true, commentId: `cmt-${Date.now()}`, passportId: targetId };
+    } else if (fn === 'listConfluenceSpaces') {
+      return [
+        { id: '3833858', key: 'ENG', name: 'Manufacturing Engineering', type: 'global' },
+        { id: '3833859', key: 'QA', name: 'Quality & Compliance', type: 'global' },
+      ];
+    } else if (fn === 'publishPassportConfluence') {
+      const targetId = payload.passportId || entry.cutover.passports?.[0]?.passportId || `pp-${Math.random().toString(16).slice(2, 8)}`;
+      const title = `ChangeMap Passport · ${entry.issue.key} · ${entry.cutover.change.part} (${entry.cutover.change.fromRevision} -> ${entry.cutover.change.toRevision})`;
+      const url = 'https://one-atlas-eati.atlassian.net/wiki/spaces/ENG/pages/3833857';
+      entry.cutover.confluencePassport = {
+        pageId: '3833900',
+        spaceId: payload.spaceId || '3833858',
+        title,
+        url,
+        passportId: targetId,
+        publishedAt: now,
+      };
+      entry.cutover.history = [
+        ...entry.cutover.history,
+        { at: now, summary: `Published Passport ${targetId} to Confluence page "${title}"` },
+      ];
+      const evaluation = evalPreview(entry.cutover, entry.lots, entry.issue.linkedIssues, entry.documents, entry.cutover.signoffs);
+      const economics = computeCutoverEconomics({ change: entry.cutover?.change ?? null, lots: entry.lots });
+      return {
+        published: true,
+        pageId: '3833900',
+        title,
+        url,
+        passportId: targetId,
+        state: {
+          ...entry,
+          evaluation,
+          economics,
+          graph: { available: true, reason: '', connections: [{ kind: 'owner', label: 'Abhishek Kumar', source: 'Teamwork Graph' }] },
+          inventoryConnected: true,
+          inventoryError: '',
+        },
+      };
+    } else if (fn === 'getMacroConfig') {
+      return { issueKey: window.localStorage.getItem('cm_preview_macro_issue') || 'PLAT-1', source: 'preview' };
+    } else if (fn === 'saveMacroConfig') {
+      window.localStorage.setItem('cm_preview_macro_issue', payload.issueKey);
+      return { issueKey: payload.issueKey, updatedAt: now, source: 'preview' };
+    } else if (fn === 'searchCutoverIssues') {
+      const q = await invokeBridge('listChangeQueue');
+      return { items: q.items };
+    } else if (fn === 'runDriftCheck') {
+      const q = await invokeBridge('listChangeQueue');
+      return {
+        projectKey: payload.projectKey || 'PLAT',
+        scannedAt: now,
+        scannedCount: q.items.length,
+        regressedCount: q.items.filter((i) => i.verdict === 'blocked').length,
+        changedCount: 0,
+        results: q.items.map((i) => ({
+          issueKey: i.issueKey,
+          part: i.part,
+          changed: false,
+          regressed: false,
+          prevVerdict: i.verdict,
+          nextVerdict: i.verdict,
+          nextBlockers: i.blockerCount,
+          commentPosted: false,
+          scannedAt: now,
+        })),
+      };
     }
 
     const evaluation = evalPreview(entry.cutover, entry.lots, entry.issue.linkedIssues, entry.documents, entry.cutover.signoffs);

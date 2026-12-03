@@ -4,13 +4,20 @@ function sanitizeSegment(value) {
   return String(value ?? '').trim().replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-export function changeIndexPrefix(installationId, projectKey) {
+export function installationIndexPrefix(installationId) {
   const safeInst = sanitizeSegment(installationId);
+  if (!safeInst) {
+    throw new Error('installationId is required for change index');
+  }
+  return `idx:${safeInst}:`;
+}
+
+export function changeIndexPrefix(installationId, projectKey) {
   const safeProj = sanitizeSegment(projectKey);
-  if (!safeInst || !safeProj) {
+  if (!safeProj) {
     throw new Error('installationId and projectKey are required for change index');
   }
-  return `idx:${safeInst}:${safeProj}:`;
+  return `${installationIndexPrefix(installationId)}${safeProj}:`;
 }
 
 export function changeIndexKey(installationId, projectKey, issueKey) {

@@ -18,14 +18,44 @@ modules:
       name: ChangeMap Cutover Readiness Gate
       description: Prevents transitioning configured engineering cutover issues until inventory blockers and role sign-offs are clear.
       function: cutover-validator-fn
+  macro:
+    - key: changemap-cutover-macro
+      title: ChangeMap Cutover Readiness
+      description: Live manufacturing revision cutover readiness card, financial risk, lot exposure, and sign-offs for a Jira ECO issue.
+      resource: changemap-ui
+      resolver:
+        function: panel-resolver
+  trigger:
+    - key: cutover-issue-drift-trigger
+      function: drift-issue-trigger-fn
+      events:
+        - avi:jira:updated:issue
+  scheduledTrigger:
+    - key: cutover-hourly-drift-scan
+      function: drift-scheduled-fn
+      interval: hour
+  rovo:skill:
+    - key: cutover-skill
+      source:
+        dir: src/skills/cutover-readiness
+      dependencies:
+        tools:
+          - get-change-impact
+          - list-open-reviews
+          - simulate-what-if
+          - get-portfolio-conflicts
+          - create-remediation-subtasks
+          - record-lot-disposition
+          - publish-cutover-passport
   rovo:agent:
     - key: changemap-cutover-agent
       name: ChangeMap Cutover Reviewer
-      description: Explains revision cutover findings, inventory blockers, and open sign-offs.
+      description: Explains revision cutover findings, inventory blockers, open sign-offs, and executes confirmation-gated remediation.
       prompt: >
         You are the ChangeMap Cutover Reviewer for manufacturing revision cutovers.
-        Always call get-change-impact, list-open-reviews, simulate-what-if, or get-portfolio-conflicts before answering.
-        Cite exact lot IDs, Jira issue keys, and Confluence document titles from the tool output.
+        Always inspect live context via get-change-impact, list-open-reviews, simulate-what-if, or get-portfolio-conflicts before answering.
+        Cite exact lot IDs, Jira issue keys, financial exposure figures, and Confluence document titles from tool output.
+        Before invoking any write action (create-remediation-subtasks, record-lot-disposition, publish-cutover-passport), explain the exact change and require explicit user confirmation (confirm: true).
         If remote inventory or a Confluence page is unavailable, state that honestly.
         Never claim a simulation or ready-for-human-approval verdict is automatic manufacturing release authorization.
       actions:
@@ -33,6 +63,9 @@ modules:
         - list-open-reviews
         - simulate-what-if
         - get-portfolio-conflicts
+        - create-remediation-subtasks
+        - record-lot-disposition
+        - publish-cutover-passport
   rovo:mcp:
     - key: changemap-mcp
       name: ChangeMap MCP Tools
@@ -41,6 +74,9 @@ modules:
         - list-open-reviews
         - simulate-what-if
         - get-portfolio-conflicts
+        - create-remediation-subtasks
+        - record-lot-disposition
+        - publish-cutover-passport
   action:
     - key: get-change-impact
       name: Get Change Impact
@@ -106,6 +142,89 @@ modules:
           type: string
           required: true
           description: Jira project key (e.g., PLAT).
+    - key: create-remediation-subtasks
+      name: Create Remediation Tasks
+      function: create-tasks-fn
+      actionVerb: CREATE
+      description: Creates linked Jira reviewer tasks for open cutover roles after explicit confirmation.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Cutover Jira issue key (e.g., PLAT-1).
+        roles:
+          title: Roles
+          type: string
+          required: false
+          description: Optional comma-separated roles (production, quality, documentation). Defaults to all open roles.
+        confirm:
+          title: Confirm
+          type: boolean
+          required: true
+          description: Must be true after the user explicitly approves creating Jira tasks.
+    - key: record-lot-disposition
+      name: Record Lot Disposition
+      function: record-lot-fn
+      actionVerb: UPDATE
+      description: Publishes a validated inventory event updating lot disposition or quantity after explicit confirmation.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Cutover Jira issue key (e.g., PLAT-1).
+        lot:
+          title: Lot ID
+          type: string
+          required: true
+          description: Factory lot identifier (e.g., LOT-101).
+        disposition:
+          title: Disposition
+          type: string
+          required: true
+          description: New disposition (available, quarantined, consumed, scrapped).
+        quantity:
+          title: Quantity
+          type: number
+          required: false
+          description: Remaining units (defaults to 0 when consumed or scrapped).
+        site:
+          title: Plant Site
+          type: string
+          required: false
+          description: Optional plant site name (inferred from current lot if omitted).
+        confirm:
+          title: Confirm
+          type: boolean
+          required: true
+          description: Must be true after the user explicitly approves mutating inventory.
+    - key: publish-cutover-passport
+      name: Publish Cutover Passport
+      function: publish-pass-fn
+      actionVerb: CREATE
+      description: Captures an immutable Change Passport snapshot and publishes it to Jira and/or Confluence after explicit confirmation.
+      inputs:
+        issueKey:
+          title: Issue Key
+          type: string
+          required: true
+          description: Cutover Jira issue key (e.g., PLAT-1).
+        target:
+          title: Target Destination
+          type: string
+          required: false
+          description: Destination (jira-comment, confluence-page, or both).
+        spaceId:
+          title: Confluence Space ID
+          type: string
+          required: false
+          description: Optional Confluence space ID when publishing a Passport page.
+        confirm:
+          title: Confirm
+          type: boolean
+          required: true
+          description: Must be true after the user explicitly approves publishing.
   function:
     - key: panel-resolver
       handler: index.handler
@@ -117,6 +236,16 @@ modules:
       handler: index.simulateCutoverWhatIf
     - key: portfolio-conflicts-fn
       handler: index.getPortfolioConflicts
+    - key: create-tasks-fn
+      handler: index.createRemediationSubtasks
+    - key: record-lot-fn
+      handler: index.recordLotDisposition
+    - key: publish-pass-fn
+      handler: index.publishCutoverPassport
+    - key: drift-issue-trigger-fn
+      handler: index.onJiraIssueUpdated
+    - key: drift-scheduled-fn
+      handler: index.onScheduledDriftScan
     - key: cutover-validator-fn
       handler: index.validateCutoverTransition
 resources:
@@ -127,6 +256,8 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
     - read:graph:user:atlassian
     - read:graph:issue:jira
     - storage:app

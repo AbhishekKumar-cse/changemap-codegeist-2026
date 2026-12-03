@@ -321,4 +321,44 @@ test('Teamwork Graph client enriches issue context and fails open when scopes ar
   const deniedResult = await deniedClient({ cloudId: 'c1', issueId: '10001' });
   assert.equal(deniedResult.available, false);
   assert.match(deniedResult.reason, /scopes not granted/);
+
+  // Enriched query extracts creator and blocks edges, and falls back to core query on schema error
+  let callCount = 0;
+  const enrichedFallbackClient = createTeamworkGraphClient({
+    requestGraph: async (query) => {
+      callCount += 1;
+      if (query.includes('isBlockedBy')) {
+        return {
+          ok: true,
+          async json() {
+            return { errors: [{ message: 'Cannot query field isBlockedBy' }] };
+          },
+        };
+      }
+      return {
+        ok: true,
+        async json() {
+          return {
+            data: {
+              teamworkGraph: {
+                jiraWorkItem: {
+                  id: 'ari:cloud:jira:c1:issue/10001',
+                  assignedTo: { id: 'u1', name: 'Priya Sharma' },
+                  createdBy: { id: 'u2', name: 'Arjun Nair' },
+                  belongsToProject: { id: 'p1', name: 'Platform Cutovers' },
+                  blocks: { edges: [{ node: { id: 'i2', summary: 'Stop Rev A shipping' } }] },
+                },
+              },
+            },
+          };
+        },
+      };
+    },
+  });
+  const fallbackResult = await enrichedFallbackClient({ cloudId: 'c1', issueId: '10001' });
+  assert.equal(callCount, 2);
+  assert.equal(fallbackResult.available, true);
+  assert.equal(fallbackResult.mode, 'core');
+  assert.ok(fallbackResult.connections.some((c) => c.kind === 'author' && c.label === 'Arjun Nair'));
+  assert.ok(fallbackResult.connections.some((c) => c.kind === 'blocks' && c.label === 'Stop Rev A shipping'));
 });

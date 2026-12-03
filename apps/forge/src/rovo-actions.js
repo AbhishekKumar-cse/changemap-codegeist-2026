@@ -12,7 +12,12 @@ function actionContext(context, payload) {
   };
 }
 
-export function createRovoActions(service, changeIndex = null) {
+export function createRovoActions(service, changeIndex = null, publishers = {}) {
+  function requireConfirm(payload, actionLabel) {
+    if (payload?.confirm !== true && payload?.confirm !== 'true') {
+      throw new Error(`Explicit user confirmation (confirm: true) is required before ${actionLabel}`);
+    }
+  }
   async function getChangeImpact(payload, context) {
     const state = await service.loadCutoverState(actionContext(context, payload));
     return {
@@ -99,10 +104,139 @@ export function createRovoActions(service, changeIndex = null) {
     };
   }
 
+  async function createRemediationSubtasks(payload, context) {
+    requireConfirm(payload, 'creating Jira remediation tasks');
+    const ctx = actionContext(context, payload);
+    const state = await service.loadCutoverState(ctx);
+    if (!state.cutover) {
+      throw new Error(`No cutover configured for ${state.issue.key}`);
+    }
+
+    const requestedRoles = typeof payload?.roles === 'string' && payload.roles.trim()
+      ? payload.roles.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : state.evaluation.reviews.filter((r) => r.status !== 'valid').map((r) => r.role);
+
+    const uniqueRoles = [...new Set(requestedRoles)].filter((r) => ['production', 'quality', 'documentation'].includes(r));
+    if (uniqueRoles.length === 0) {
+      throw new Error('No open reviewer roles matched (production, quality, documentation)');
+    }
+
+    let latestState = state;
+    for (const role of uniqueRoles) {
+      latestState = await service.createReviewTask(ctx, { role, confirm: true });
+    }
+    return {
+      issueKey: latestState.issue.key,
+      confirmed: true,
+      rolesProcessed: uniqueRoles,
+      reviewTasks: latestState.cutover?.reviewTasks ?? {},
+      verdict: latestState.evaluation.verdict,
+    };
+  }
+
+  async function recordLotDisposition(payload, context) {
+    requireConfirm(payload, 'recording an inventory lot disposition');
+    const ctx = actionContext(context, payload);
+    const state = await service.loadCutoverState(ctx);
+    if (!state.cutover) {
+      throw new Error(`No cutover configured for ${state.issue.key}`);
+    }
+
+    const lotId = typeof payload?.lot === 'string' ? payload.lot.trim() : '';
+    const disposition = typeof payload?.disposition === 'string' ? payload.disposition.trim().toLowerCase() : '';
+    if (!lotId || !disposition) {
+      throw new Error('lot and disposition are required');
+    }
+
+    const existingLot = (state.lots ?? []).find((l) => l.lot === lotId);
+    const quantity = payload?.quantity !== undefined
+      ? Number(payload.quantity)
+      : disposition === 'consumed' || disposition === 'scrapped'
+        ? 0
+        : (existingLot?.quantity ?? 0);
+
+    const eventPayload = {
+      eventId: `rovo-${state.issue.key}-${lotId}-${Date.now()}`,
+      part: payload?.part?.trim() || existingLot?.part || state.cutover.change.part,
+      lot: lotId,
+      revision: payload?.revision?.trim() || existingLot?.revision || state.cutover.change.fromRevision,
+      site: payload?.site?.trim() || existingLot?.site || state.cutover.change.sites[0] || '',
+      quantity,
+      disposition,
+      unitCost: existingLot?.unitCost ?? 0,
+      dailyBurnRate: existingLot?.dailyBurnRate ?? 0,
+      version: payload?.version !== undefined ? Number(payload.version) : (existingLot?.version ?? 0) + 1,
+    };
+
+    const nextState = await service.publishInventoryEvent(ctx, eventPayload);
+    return {
+      issueKey: nextState.issue.key,
+      confirmed: true,
+      lot: lotId,
+      disposition,
+      quantity,
+      verdict: nextState.evaluation.verdict,
+      blockerCount: nextState.evaluation.findings.filter((f) => f.severity === 'blocker').length,
+      economics: nextState.economics,
+    };
+  }
+
+  async function publishCutoverPassport(payload, context) {
+    requireConfirm(payload, 'publishing a Change Passport release record');
+    const ctx = actionContext(context, payload);
+    const capturedState = await service.capturePassport(ctx);
+    const latestPassport = capturedState.cutover?.passports?.[capturedState.cutover.passports.length - 1];
+    if (!latestPassport) {
+      throw new Error('Failed to capture Change Passport snapshot');
+    }
+
+    const target = typeof payload?.target === 'string' && payload.target.trim()
+      ? payload.target.trim().toLowerCase()
+      : 'jira-comment';
+
+    const published = {
+      issueKey: capturedState.issue.key,
+      confirmed: true,
+      passportId: latestPassport.passportId,
+      verdict: latestPassport.verdict,
+      target,
+      jiraCommentId: null,
+      confluencePageId: null,
+      confluenceUrl: null,
+    };
+
+    if ((target === 'jira-comment' || target === 'both') && publishers.postPassportComment) {
+      const commentRes = await publishers.postPassportComment({
+        context: ctx,
+        issueKey: capturedState.issue.key,
+        passportId: latestPassport.passportId,
+        confirm: true,
+      });
+      published.jiraCommentId = commentRes?.commentId ?? null;
+    }
+
+    if ((target === 'confluence-page' || target === 'both') && publishers.publishPassportConfluence) {
+      const confRes = await publishers.publishPassportConfluence({
+        context: ctx,
+        issueKey: capturedState.issue.key,
+        passportId: latestPassport.passportId,
+        spaceId: payload?.spaceId,
+        confirm: true,
+      });
+      published.confluencePageId = confRes?.pageId ?? null;
+      published.confluenceUrl = confRes?.url ?? null;
+    }
+
+    return published;
+  }
+
   return {
     getChangeImpact,
     listOpenReviews,
     simulateWhatIf,
     getPortfolioConflicts,
+    createRemediationSubtasks,
+    recordLotDisposition,
+    publishCutoverPassport,
   };
 }

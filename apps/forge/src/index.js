@@ -1,8 +1,10 @@
 import api, { invokeRemote, route } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import Resolver from '@forge/resolver';
-import { createChangeIndex } from './change-index.js';
+import { createChangeIndex, installationIndexPrefix } from './change-index.js';
+import { createConfluencePublisher } from './confluence-publisher.js';
 import { createCutoverService } from './cutover-service.js';
+import { createDriftMonitor } from './drift-monitor.js';
 import { createRovoActions } from './rovo-actions.js';
 import { createTeamworkGraphClient } from './teamwork-graph.js';
 import { createWorkflowValidator } from './workflow-validator.js';
@@ -18,8 +20,8 @@ function originFromUrl(rawUrl) {
   }
 }
 
-async function fetchIssue(issueKey) {
-  const response = await api.asUser().requestJira(
+async function fetchIssueWithClient(jiraRequest, issueKey) {
+  const response = await jiraRequest(
     route`/rest/api/3/issue/${issueKey}?fields=summary,status,issuetype,issuelinks,project`,
   );
   if (!response.ok) {
@@ -54,8 +56,16 @@ async function fetchIssue(issueKey) {
   };
 }
 
-async function fetchConfluencePage(pageId) {
-  const response = await api.asUser().requestConfluence(
+function fetchIssue(issueKey) {
+  return fetchIssueWithClient((path, opts) => api.asUser().requestJira(path, opts), issueKey);
+}
+
+function fetchIssueAsApp(issueKey) {
+  return fetchIssueWithClient((path, opts) => api.asApp().requestJira(path, opts), issueKey);
+}
+
+async function fetchConfluencePageWithClient(confluenceRequest, pageId) {
+  const response = await confluenceRequest(
     route`/wiki/api/v2/pages/${pageId}`,
   );
   if (!response.ok) {
@@ -66,10 +76,42 @@ async function fetchConfluencePage(pageId) {
   const page = await response.json();
   return {
     id: String(page.id ?? pageId),
+    spaceId: page.spaceId ? String(page.spaceId) : '',
     title: page.title ?? `Page ${pageId}`,
+    version: page.version,
     updatedAt: page.version?.createdAt ?? '',
     url: page._links?.base && page._links?.webui ? `${page._links.base}${page._links.webui}` : undefined,
   };
+}
+
+function fetchConfluencePage(pageId) {
+  return fetchConfluencePageWithClient((path, opts) => api.asUser().requestConfluence(path, opts), pageId);
+}
+
+function fetchConfluencePageAsApp(pageId) {
+  return fetchConfluencePageWithClient((path, opts) => api.asApp().requestConfluence(path, opts), pageId);
+}
+
+async function postAdfComment({ jiraRequest, issueKey, lines }) {
+  const adfBody = {
+    body: {
+      type: 'doc',
+      version: 1,
+      content: lines.map((line) => ({
+        type: 'paragraph',
+        content: [{ type: 'text', text: line }],
+      })),
+    },
+  };
+  const res = await jiraRequest(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(adfBody),
+  });
+  if (!res.ok) {
+    throw new Error(`Could not post comment to ${issueKey} (${res.status})`);
+  }
+  return res.json();
 }
 
 async function createJiraReviewTask({ parentIssue, cutover, role }) {
@@ -174,13 +216,15 @@ const fetchGraphContext = createTeamworkGraphClient({
   requestGraph: (query, variables) => api.asUser().requestGraph(query, variables),
 });
 
+function queryIndexByPrefix(prefix, { cursor, limit = 25 } = {}) {
+  let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(limit);
+  if (cursor) q = q.cursor(cursor);
+  return q.getMany();
+}
+
 const changeIndex = createChangeIndex({
   storage: kvs,
-  queryByPrefix: (prefix, { cursor, limit }) => {
-    let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(limit);
-    if (cursor) q = q.cursor(cursor);
-    return q.getMany();
-  },
+  queryByPrefix: queryIndexByPrefix,
   filterVisibleIssues: async (issueKeys) => {
     if (issueKeys.length === 0) return [];
     const jql = `key in (${issueKeys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})`;
@@ -193,6 +237,84 @@ const changeIndex = createChangeIndex({
     const data = await res.json();
     return (data.issues ?? []).map((item) => item.key);
   },
+});
+
+const confluencePublisher = createConfluencePublisher({
+  storage: kvs,
+  confluenceApi: {
+    async listSpaces() {
+      const res = await api.asUser().requestConfluence(route`/wiki/api/v2/spaces?limit=25`);
+      if (!res.ok) {
+        throw new Error(res.status === 403
+          ? 'Grant Confluence space permission (read:space:confluence) to list spaces'
+          : `Confluence could not list spaces (${res.status})`);
+      }
+      const data = await res.json();
+      return (data.results ?? []).map((sp) => ({
+        id: String(sp.id),
+        key: sp.key,
+        name: sp.name,
+        type: sp.type || 'global',
+      }));
+    },
+    async getPage(pageId) {
+      const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${pageId}`);
+      if (!res.ok) return null;
+      return res.json();
+    },
+    async createPage(body) {
+      const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        throw new Error(res.status === 403
+          ? 'Grant Confluence page write permission (write:page:confluence) to publish Passports'
+          : `Could not create Confluence Passport page (${res.status})`);
+      }
+      return res.json();
+    },
+    async updatePage(pageId, body) {
+      const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${pageId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        throw new Error(`Could not update Confluence Passport page (${res.status})`);
+      }
+      return res.json();
+    },
+  },
+});
+
+const driftMonitor = createDriftMonitor({
+  storage: kvs,
+  queryByPrefix: queryIndexByPrefix,
+  fetchIssue: fetchIssueAsApp,
+  fetchConfluencePage: fetchConfluencePageAsApp,
+  inventoryClient,
+  onIndexChange: (entry) => changeIndex.upsertEntry(entry),
+  postDriftComment: ({
+    issueKey,
+    part,
+    fromRevision,
+    toRevision,
+    prevVerdict,
+    nextVerdict,
+    blockerCount,
+    topFindingMessage,
+    reason,
+  }) => postAdfComment({
+    jiraRequest: (path, opts) => api.asApp().requestJira(path, opts),
+    issueKey,
+    lines: [
+      `[ChangeMap Drift Alert] Readiness regressed for ${part} (${fromRevision} -> ${toRevision})`,
+      `Verdict: ${prevVerdict} -> ${nextVerdict} | Active blockers: ${blockerCount} | Trigger: ${reason}`,
+      ...(topFindingMessage ? [`Primary blocker: ${topFindingMessage}`] : []),
+    ],
+  }),
 });
 
 const service = createCutoverService({
@@ -276,19 +398,15 @@ resolver.define('capturePassport', ({ context, payload }) => service.capturePass
 resolver.define('createReviewTask', ({ context, payload }) => service.createReviewTask(contextWithIssue(context, payload), payload));
 resolver.define('listStreamEvents', async ({ payload }) => inventoryClient.listEvents(payload?.part || '', payload?.limit ?? 12));
 
-resolver.define('postPassportComment', async ({ context, payload }) => {
-  if (payload?.confirm !== true) {
-    throw new Error('Explicit confirmation is required before posting to Jira comments');
-  }
-  const ctx = contextWithIssue(context, payload);
+async function publishPassportCommentInternal({ ctx, passportId = '' }) {
   const state = await service.loadCutoverState(ctx);
   const issueKey = state.issue?.key;
   if (!issueKey) {
     throw new Error('Issue key is required');
   }
   const passports = state.cutover?.passports ?? [];
-  const target = payload?.passportId
-    ? passports.find((p) => p.passportId === payload.passportId)
+  const target = passportId
+    ? passports.find((p) => p.passportId === passportId)
     : passports[passports.length - 1];
   if (!target) {
     throw new Error('Capture a Change Passport snapshot before posting a comment');
@@ -301,32 +419,128 @@ resolver.define('postPassportComment', async ({ context, payload }) => {
     `Captured: ${target.capturedAt} | Findings: ${target.findings?.length ?? 0} | Waves: ${target.waves?.length ?? 0}`,
   ];
 
-  const adfBody = {
-    body: {
-      type: 'doc',
-      version: 1,
-      content: lines.map((line) => ({
-        type: 'paragraph',
-        content: [{ type: 'text', text: line }],
-      })),
-    },
-  };
+  const created = await postAdfComment({
+    jiraRequest: (path, opts) => api.asUser().requestJira(path, opts),
+    issueKey,
+    lines,
+  });
+  return { posted: true, commentId: created?.id ?? '', passportId: target.passportId };
+}
 
-  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+async function publishPassportConfluenceInternal({ ctx, passportId = '', spaceId = '' }) {
+  const installationId = ctx?.installContext ?? ctx?.cloudId;
+  if (!installationId) {
+    throw new Error('Missing Forge installation context');
+  }
+  const state = await service.loadCutoverState(ctx);
+  return confluencePublisher.publishPassportPage({
+    state,
+    installationId,
+    spaceId,
+    passportId,
+    actorAccountId: ctx?.accountId ?? ctx?.principal?.accountId ?? '',
+  });
+}
+
+resolver.define('postPassportComment', async ({ context, payload }) => {
+  if (payload?.confirm !== true) {
+    throw new Error('Explicit confirmation is required before posting to Jira comments');
+  }
+  return publishPassportCommentInternal({
+    ctx: contextWithIssue(context, payload),
+    passportId: payload?.passportId,
+  });
+});
+
+resolver.define('listConfluenceSpaces', async () => {
+  return confluencePublisher.listSpaces();
+});
+
+resolver.define('publishPassportConfluence', async ({ context, payload }) => {
+  if (payload?.confirm !== true) {
+    throw new Error('Explicit confirmation is required before publishing to Confluence');
+  }
+  const ctx = contextWithIssue(context, payload);
+  const res = await publishPassportConfluenceInternal({
+    ctx,
+    passportId: payload?.passportId,
+    spaceId: payload?.spaceId,
+  });
+  const updatedState = await service.loadCutoverState(ctx);
+  return { ...res, state: updatedState };
+});
+
+function macroConfigKey(context) {
+  const installationId = context?.installContext ?? context?.cloudId ?? 'default';
+  const contentId = context?.extension?.content?.id ?? 'page';
+  const localId = context?.localId ?? 'macro';
+  return `macro:${installationId}:${contentId}:${localId}`;
+}
+
+resolver.define('getMacroConfig', async ({ context }) => {
+  const nativeIssueKey = context?.extension?.config?.issueKey;
+  if (nativeIssueKey) {
+    return { issueKey: nativeIssueKey, source: 'macro-param' };
+  }
+  const saved = await kvs.get(macroConfigKey(context));
+  return saved ?? { issueKey: '', source: 'unbound' };
+});
+
+resolver.define('saveMacroConfig', async ({ context, payload }) => {
+  const issueKey = typeof payload?.issueKey === 'string' ? payload.issueKey.trim().toUpperCase() : '';
+  if (!issueKey) {
+    throw new Error('issueKey is required');
+  }
+  const value = {
+    issueKey,
+    updatedAt: new Date().toISOString(),
+    source: 'kvs',
+  };
+  await kvs.set(macroConfigKey(context), value);
+  return value;
+});
+
+resolver.define('searchCutoverIssues', async ({ context }) => {
+  const installationId = context?.installContext ?? context?.cloudId;
+  if (!installationId) return { items: [] };
+  const page = await queryIndexByPrefix(installationIndexPrefix(installationId), { limit: 50 });
+  const rawItems = (page?.results ?? []).map((row) => row.value).filter(Boolean);
+  if (rawItems.length === 0) return { items: [] };
+  const jql = `key in (${rawItems.map((item) => `"${String(item.issueKey).replace(/"/g, '')}"`).join(',')})`;
+  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(adfBody),
+    body: JSON.stringify({ jql, fields: ['key'], maxResults: rawItems.length }),
   });
-  if (!res.ok) {
-    throw new Error(`Could not post Passport comment to ${issueKey} (${res.status})`);
+  if (!res.ok) return { items: [] };
+  const data = await res.json();
+  const visible = new Set((data.issues ?? []).map((i) => i.key));
+  const items = rawItems
+    .filter((item) => visible.has(item.issueKey))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return { items };
+});
+
+resolver.define('runDriftCheck', async ({ context, payload }) => {
+  const installationId = context?.installContext ?? context?.cloudId;
+  const projectKey = context?.extension?.project?.key ?? (typeof payload?.projectKey === 'string' ? payload.projectKey.trim() : '');
+  if (!installationId || !projectKey) {
+    throw new Error('Project key is required to run drift check');
   }
-  const created = await res.json();
-  return { posted: true, commentId: created?.id ?? '', passportId: target.passportId };
+  return driftMonitor.scanProject({
+    installationId,
+    projectKey,
+    reason: 'manual-control-tower-check',
+    postComments: payload?.postComments === true,
+  });
 });
 
 export const handler = resolver.getDefinitions();
 
-const rovoActions = createRovoActions(service, changeIndex);
+const rovoActions = createRovoActions(service, changeIndex, {
+  postPassportComment: ({ context, passportId }) => publishPassportCommentInternal({ ctx: context, passportId }),
+  publishPassportConfluence: ({ context, passportId, spaceId }) => publishPassportConfluenceInternal({ ctx: context, passportId, spaceId }),
+});
 
 export async function getChangeImpact(payload, context) {
   return rovoActions.getChangeImpact(payload, context);
@@ -342,6 +556,26 @@ export async function simulateCutoverWhatIf(payload, context) {
 
 export async function getPortfolioConflicts(payload, context) {
   return rovoActions.getPortfolioConflicts(payload, context);
+}
+
+export async function createRemediationSubtasks(payload, context) {
+  return rovoActions.createRemediationSubtasks(payload, context);
+}
+
+export async function recordLotDisposition(payload, context) {
+  return rovoActions.recordLotDisposition(payload, context);
+}
+
+export async function publishCutoverPassport(payload, context) {
+  return rovoActions.publishCutoverPassport(payload, context);
+}
+
+export async function onJiraIssueUpdated(event, context) {
+  return driftMonitor.handleJiraIssueUpdated(event, context);
+}
+
+export async function onScheduledDriftScan(event, context) {
+  return driftMonitor.handleScheduledScan(event, context);
 }
 
 const workflowValidator = createWorkflowValidator(service);

@@ -572,6 +572,11 @@ export default function App() {
   const [waveForm, setWaveForm] = useState({ site: 'Plant-1', status: 'held', targetDate: '', note: '' });
   const [confirmRole, setConfirmRole] = useState('');
   const [confirmPassportCommentId, setConfirmPassportCommentId] = useState('');
+  const [confirmConfluencePassportId, setConfirmConfluencePassportId] = useState('');
+  const [confluenceSpaces, setConfluenceSpaces] = useState([]);
+  const [selectedSpaceId, setSelectedSpaceId] = useState('');
+  const [driftReport, setDriftReport] = useState(null);
+  const [macroIssues, setMacroIssues] = useState([]);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState('');
@@ -587,6 +592,25 @@ export default function App() {
         const ctx = await getForgeContext();
         if (!active) return;
         setForgeCtx(ctx);
+        if (ctx?.moduleKey === 'changemap-cutover-macro' || ctx?.extension?.type === 'macro') {
+          const [macroCfg, found] = await Promise.all([
+            invokeBridge('getMacroConfig'),
+            invokeBridge('searchCutoverIssues'),
+          ]);
+          if (!active) return;
+          const items = found?.items ?? [];
+          setMacroIssues(items);
+          const targetKey = macroCfg?.issueKey || ctx?.extension?.config?.issueKey || items[0]?.issueKey || '';
+          setSelectedIssueKey(targetKey);
+          setViewMode('workspace');
+          if (targetKey) {
+            const res = await invokeBridge('getCutoverState', { issueKey: targetKey });
+            if (!active) return;
+            setState(res);
+            setForm(toFormState(res.cutover));
+          }
+          return;
+        }
         if (ctx?.moduleKey === 'changemap-project-page') {
           const q = await invokeBridge('listChangeQueue', { projectKey: ctx.extension?.project?.key });
           if (!active) return;
@@ -980,6 +1004,78 @@ export default function App() {
       flashToast(`Posted Passport ${res.passportId} summary to ${selectedIssueKey}`);
     } catch (reason) {
       setError(reason.message ?? 'Could not post Passport summary to Jira');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStartConfluencePublish(passportId) {
+    setConfirmConfluencePassportId(passportId);
+    if (confluenceSpaces.length === 0) {
+      try {
+        const spaces = await invokeBridge('listConfluenceSpaces');
+        if (Array.isArray(spaces) && spaces.length > 0) {
+          setConfluenceSpaces(spaces);
+          setSelectedSpaceId((prev) => prev || spaces[0].id);
+        }
+      } catch {
+        // Space list optional if linked Confluence document already determines spaceId
+      }
+    }
+  }
+
+  async function handlePublishPassportConfluence(passportId) {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await invokeBridge('publishPassportConfluence', {
+        issueKey: selectedIssueKey,
+        passportId,
+        spaceId: selectedSpaceId,
+        confirm: true,
+      });
+      if (res?.state) setState(res.state);
+      setConfirmConfluencePassportId('');
+      flashToast(`Published Passport ${res.passportId} to Confluence (${res.title})`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not publish Passport to Confluence');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunDriftCheck() {
+    setBusy(true);
+    setError('');
+    try {
+      const report = await invokeBridge('runDriftCheck', { projectKey });
+      setDriftReport(report);
+      const q = await invokeBridge('listChangeQueue', { projectKey });
+      setQueue(q);
+      if (selectedIssueKey) {
+        const next = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
+        setState(next);
+      }
+      flashToast(`Drift scan checked ${report.scannedCount} cutover(s): ${report.regressedCount} regression(s)`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not run drift scan');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSelectMacroIssue(nextKey) {
+    if (!nextKey) return;
+    setBusy(true);
+    setError('');
+    try {
+      await invokeBridge('saveMacroConfig', { issueKey: nextKey });
+      setSelectedIssueKey(nextKey);
+      const res = await invokeBridge('getCutoverState', { issueKey: nextKey });
+      setState(res);
+      flashToast(`Macro linked to ${nextKey}`);
+    } catch (reason) {
+      setError(reason.message ?? 'Could not load linked ECO');
     } finally {
       setBusy(false);
     }
@@ -2076,9 +2172,55 @@ export default function App() {
                           Post Summary to Jira
                         </button>
                       )}
+                      {confirmConfluencePassportId === pp.passportId ? (
+                        <>
+                          {confluenceSpaces.length > 0 && (
+                            <select
+                              className="select"
+                              style={{ height: 30, fontSize: 12, width: 'auto' }}
+                              value={selectedSpaceId}
+                              onChange={(e) => setSelectedSpaceId(e.target.value)}
+                              aria-label="Confluence Space"
+                            >
+                              {confluenceSpaces.map((sp) => (
+                                <option key={sp.id} value={sp.id}>{sp.name} ({sp.key})</option>
+                              ))}
+                            </select>
+                          )}
+                          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => handlePublishPassportConfluence(pp.passportId)}>
+                            Confirm Confluence Page
+                          </button>
+                          <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={() => setConfirmConfluencePassportId('')}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button type="button" className="btn btn-neutral btn-sm" disabled={busy} onClick={() => handleStartConfluencePublish(pp.passportId)}>
+                          Publish to Confluence
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))
+              )}
+              {cutover?.confluencePassport?.title && (
+                <div className="action-row" style={{ background: 'var(--bg-subtle)' }}>
+                  <div className="action-row-main">
+                    <span className="action-row-title">
+                      Confluence Passport Page · {cutover.confluencePassport.title}
+                    </span>
+                    <span className="action-row-sub mono">
+                      Published {cutover.confluencePassport.publishedAt} ({cutover.confluencePassport.passportId})
+                    </span>
+                  </div>
+                  {cutover.confluencePassport.url ? (
+                    <a className="btn btn-neutral btn-sm" href={cutover.confluencePassport.url} target="_blank" rel="noreferrer">
+                      Open Page ↗
+                    </a>
+                  ) : (
+                    <StatusPill tone="success">Published</StatusPill>
+                  )}
+                </div>
               )}
             </section>
 
@@ -2103,6 +2245,95 @@ export default function App() {
           </div>
         )}
       </div>
+    );
+  }
+
+  // =========================================================================
+  // CONFLUENCE LIVE MACRO CARD
+  // =========================================================================
+  const isConfluenceMacro = forgeCtx?.moduleKey === 'changemap-cutover-macro' || forgeCtx?.extension?.type === 'macro';
+  if (isConfluenceMacro) {
+    const econ = state?.economics;
+    return (
+      <main className="issue-panel-shell" style={{ maxWidth: 880, margin: '0 auto' }}>
+        {error && (
+          <div className="alert-strip alert-error" role="alert" style={{ margin: 0 }}>
+            <span>{error}</span>
+            <button type="button" className="btn btn-subtle btn-icon" aria-label="Dismiss error" onClick={() => setError('')}>{Icons.close}</button>
+          </div>
+        )}
+        <section className="card">
+          <div className="card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <strong className="card-title">ChangeMap Live Cutover Readiness</strong>
+              {state && <StatusPill tone={verdictMeta.tone}>{verdictMeta.label}</StatusPill>}
+            </div>
+            <div className="btn-row">
+              {macroIssues.length > 0 && (
+                <select
+                  className="select mono"
+                  style={{ height: 30, fontSize: 12, width: 'auto' }}
+                  value={selectedIssueKey}
+                  onChange={(e) => handleSelectMacroIssue(e.target.value)}
+                  aria-label="Select linked Jira ECO"
+                >
+                  {macroIssues.map((item) => (
+                    <option key={item.issueKey} value={item.issueKey}>
+                      {item.issueKey} · {item.part} ({item.fromRevision}→{item.toRevision})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button type="button" className="btn btn-neutral btn-sm" onClick={handleRefresh} disabled={busy || !selectedIssueKey}>
+                {busy ? 'Syncing…' : 'Refresh'}
+              </button>
+            </div>
+          </div>
+          {!cutover ? (
+            <p className="empty-note">
+              Select a configured ChangeMap Jira ECO above to embed live revision cutover readiness on this Confluence page.
+            </p>
+          ) : (
+            <div className="card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8 }}>
+                <strong style={{ fontSize: 16 }}>
+                  {issue?.key} · {cutover.change.part} (Rev {cutover.change.fromRevision} → Rev {cutover.change.toRevision})
+                </strong>
+                <span className="card-subtitle mono">Effective {cutover.change.effectiveDate} · {cutover.change.sites.join(', ')}</span>
+              </div>
+              <div className="meta-chip-row">
+                <span className="meta-chip">Blockers: <strong style={{ color: blockersCount > 0 ? 'var(--danger)' : 'var(--ok)' }}>{blockersCount}</strong></span>
+                <span className="meta-chip">Scrap Exposure: <strong>${(econ?.scrapExposureUsd ?? 0).toLocaleString()}</strong></span>
+                <span className="meta-chip">Legacy Stock: <strong>{oldAvailableUnits}u</strong></span>
+                <span className="meta-chip">Sign-Offs: <strong>{validSignoffs}/{totalRoles}</strong></span>
+              </div>
+              {lots.length > 0 && (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr><th>Lot</th><th>Rev</th><th>Site</th><th>Qty</th><th>Disposition</th></tr>
+                    </thead>
+                    <tbody>
+                      {lots.slice(0, 6).map((lot) => (
+                        <tr key={lot.lot}>
+                          <td className="mono">{lot.lot}</td>
+                          <td className="mono">{lot.revision}</td>
+                          <td>{lot.site}</td>
+                          <td className="mono">{lot.quantity}</td>
+                          <td><StatusPill tone={lot.disposition === 'available' && lot.revision === cutover.change.fromRevision ? 'danger' : 'success'}>{lot.disposition}</StatusPill></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {cutover?.lastDriftScanAt && (
+                <span className="card-subtitle mono">Last autonomous drift scan: {cutover.lastDriftScanAt}</span>
+              )}
+            </div>
+          )}
+        </section>
+      </main>
     );
   }
 
@@ -2542,10 +2773,37 @@ export default function App() {
               </div>
               <div className="action-row">
                 <div className="action-row-main">
-                  <span className="action-row-title">Confluence Cloud, Rovo Agent &amp; Teamwork Graph</span>
-                  <span className="action-row-sub">Fail-open source adapters block sign-off whenever required evidence is inaccessible</span>
+                  <span className="action-row-title">Confluence Live Macro &amp; Passport Publisher</span>
+                  <span className="action-row-sub">Embeds live cutover cards (macro) and creates audit-ready Confluence Passport pages</span>
                 </div>
-                <StatusPill tone="brand">Configured</StatusPill>
+                <StatusPill tone="brand">Confluence Cloud</StatusPill>
+              </div>
+              <div className="action-row">
+                <div className="action-row-main">
+                  <span className="action-row-title">Rovo Agent, Cutover Skill &amp; MCP Server (rovo:mcp)</span>
+                  <span className="action-row-sub">7 tools exposed: 4 diagnostic queries + 3 confirmation-gated write actions + rovo:skill</span>
+                </div>
+                <StatusPill tone="success">7 Tools</StatusPill>
+              </div>
+              <div className="action-row">
+                <div className="action-row-main">
+                  <span className="action-row-title">Teamwork Graph Multi-Hop Context</span>
+                  <span className="action-row-sub">Resolves assignees, creators, project hierarchy, and upstream/downstream Jira issue edges</span>
+                </div>
+                <StatusPill tone="brand">Active</StatusPill>
+              </div>
+              <div className="action-row">
+                <div className="action-row-main">
+                  <span className="action-row-title">Proactive Drift Triggers (avi:jira:updated:issue + Hourly Cron)</span>
+                  <span className="action-row-sub">
+                    Re-evaluates tracked cutovers on issue updates &amp; hourly schedules and posts deduplicated Drift Alerts
+                  </span>
+                </div>
+                <div className="btn-row">
+                  <button type="button" className="btn btn-primary btn-sm" onClick={handleRunDriftCheck} disabled={busy}>
+                    {busy ? 'Scanning…' : 'Run Drift Scan Now'}
+                  </button>
+                </div>
               </div>
               <div className="action-row">
                 <div className="action-row-main">
@@ -2555,6 +2813,33 @@ export default function App() {
                 <StatusPill tone="success">Enforced</StatusPill>
               </div>
             </section>
+
+            {driftReport && (
+              <section className="card">
+                <div className="card-head">
+                  <div>
+                    <h2 className="card-title">Latest Drift Scan · {driftReport.projectKey}</h2>
+                    <span className="card-subtitle mono">Scanned at {driftReport.scannedAt}</span>
+                  </div>
+                  <StatusPill tone={driftReport.regressedCount > 0 ? 'danger' : 'success'}>
+                    {driftReport.scannedCount} scanned · {driftReport.regressedCount} regression(s)
+                  </StatusPill>
+                </div>
+                {(driftReport.results ?? []).map((row) => (
+                  <div className="action-row" key={row.issueKey}>
+                    <div className="action-row-main">
+                      <span className="action-row-title mono">{row.issueKey} · {row.part}</span>
+                      <span className="action-row-sub">
+                        {row.changed ? `${row.prevVerdict} -> ${row.nextVerdict}` : `Steady at ${row.nextVerdict}`} · {row.nextBlockers} blocker(s)
+                      </span>
+                    </div>
+                    <StatusPill tone={row.regressed ? 'danger' : row.nextVerdict === 'ready-for-human-approval' ? 'success' : 'warning'}>
+                      {row.regressed ? 'Regression' : VERDICT_META[row.nextVerdict]?.label || row.nextVerdict}
+                    </StatusPill>
+                  </div>
+                ))}
+              </section>
+            )}
           </div>
         )}
 
