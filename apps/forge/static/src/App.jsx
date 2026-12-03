@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getForgeContext, invokeBridge, isLocalPreview } from './preview-bridge.js';
 
 const VERDICT_META = {
@@ -28,6 +28,13 @@ const ROLE_LABELS = {
   production: 'Manufacturing Eng',
   quality: 'Quality Assurance',
   documentation: 'Supply Chain / Docs',
+};
+
+const REVIEW_STATUS_LABELS = {
+  valid: 'SIGNED',
+  'needs-review': 'RE-SIGN (STALE)',
+  missing: 'MISSING',
+  'blocked-missing-evidence': 'BLOCKED',
 };
 
 const SAMPLE_CSVS = {
@@ -88,7 +95,7 @@ const Icons = {
     </svg>
   ),
   search: (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
@@ -115,7 +122,25 @@ const Icons = {
       <path d="M5.5 8.2l1.8 1.8 3.2-3.6" stroke="#059669" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  close: (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  ),
 };
+
+function WorkspaceSkeleton() {
+  return (
+    <div className="skeleton-wrap" aria-label="Loading workspace">
+      <div className="skeleton-box" style={{ height: 84 }} />
+      <div className="skeleton-box" style={{ height: 112 }} />
+      <div className="split-grid">
+        <div className="skeleton-box" style={{ height: 260 }} />
+        <div className="skeleton-box" style={{ height: 260 }} />
+      </div>
+    </div>
+  );
+}
 
 function SidebarRail({
   projectKey,
@@ -125,13 +150,15 @@ function SidebarRail({
   portfolioCount,
   health,
   inventoryConnected,
+  openKeyInput,
+  setOpenKeyInput,
   busy,
   onSelectQueue,
   onSelectCoordination,
   onSelectHealth,
   onOpenWorkspace,
 }) {
-  const activeKey = selectedIssueKey || queueItems[0]?.issueKey || 'PLAT-1';
+  const activeKey = selectedIssueKey || queueItems[0]?.issueKey || `${projectKey || 'PLAT'}-1`;
   const streamLive = health ? health.remoteInventory?.ok : inventoryConnected !== false;
 
   return (
@@ -143,6 +170,28 @@ function SidebarRail({
           <span className="brand-sub">REV CUTOVER · {projectKey || 'PLAT'}</span>
         </div>
       </div>
+
+      <form
+        className="rail-jump-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (openKeyInput.trim()) onOpenWorkspace(openKeyInput);
+        }}
+      >
+        <div className="rail-jump-input-wrap">
+          {Icons.search}
+          <input
+            className="rail-jump-input"
+            aria-label="Jump to Jira issue key"
+            placeholder="Open key (e.g. PLAT-1)"
+            value={openKeyInput}
+            onChange={(e) => setOpenKeyInput(e.target.value)}
+          />
+        </div>
+        <button type="submit" className="btn btn-neutral btn-sm" disabled={busy || !openKeyInput.trim()}>
+          Go
+        </button>
+      </form>
 
       <div className="rail-section">
         <span className="rail-heading">Control Tower</span>
@@ -193,7 +242,7 @@ function SidebarRail({
       {queueItems.length > 0 && (
         <div className="rail-section">
           <span className="rail-heading">Open Records</span>
-          {queueItems.slice(0, 5).map((item) => {
+          {queueItems.slice(0, 6).map((item) => {
             const tone = VERDICT_META[item.verdict]?.tone || 'neutral';
             const isSelected = viewMode === 'workspace' && selectedIssueKey === item.issueKey;
             return (
@@ -241,13 +290,13 @@ export default function App() {
   const [selectedIssueKey, setSelectedIssueKey] = useState('');
   const [openKeyInput, setOpenKeyInput] = useState('');
   const [queueFilter, setQueueFilter] = useState('');
+  const [queueVerdictFilter, setQueueVerdictFilter] = useState('all');
 
   const [state, setState] = useState(null);
   const [tab, setTab] = useState('overview');
   const [form, setForm] = useState(() => toFormState(null));
   const [csvText, setCsvText] = useState(SAMPLE_CSVS['SNS-400']);
-  const [showImport, setShowImport] = useState(false);
-  const [showEventForm, setShowEventForm] = useState(false);
+  const [drawerTab, setDrawerTab] = useState(null); // null | 'event' | 'csv'
   const [eventForm, setEventForm] = useState({
     lot: 'LOT-101',
     revision: 'A',
@@ -271,6 +320,8 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
   const [panelExpanded, setPanelExpanded] = useState(false);
+
+  const toastTimerRef = useRef(null);
 
   useEffect(() => {
     let active = true;
@@ -302,9 +353,20 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape' && drawerTab) {
+        setDrawerTab(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerTab]);
+
   function flashToast(message) {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast(message);
-    setTimeout(() => setToast(''), 4000);
+    toastTimerRef.current = setTimeout(() => setToast(''), 4200);
   }
 
   async function openWorkspace(issueKey, initialTab = 'overview') {
@@ -313,15 +375,23 @@ export default function App() {
     setBusy(true);
     setError('');
     setWhatIfResult(null);
-    setShowImport(false);
-    setShowEventForm(false);
+    setDrawerTab(null);
     try {
       const res = await invokeBridge('getCutoverState', { issueKey: clean });
       setSelectedIssueKey(clean);
       setState(res);
       setForm(toFormState(res.cutover));
       setEditing(!res.cutover);
-      if (res.lots?.[0]?.lot) setSimLotId(res.lots[0].lot);
+      if (res.lots?.[0]) {
+        setSimLotId(res.lots[0].lot);
+        setEventForm((ef) => ({
+          ...ef,
+          lot: res.lots[0].lot,
+          revision: res.lots[0].revision,
+          site: res.lots[0].site,
+          version: String((res.lots[0].version ?? 0) + 1),
+        }));
+      }
       if (res.cutover?.change?.sites?.[0]) {
         setWaveForm((w) => ({ ...w, site: res.cutover.change.sites[0] }));
       }
@@ -337,6 +407,7 @@ export default function App() {
   async function openQueue() {
     setBusy(true);
     setError('');
+    setDrawerTab(null);
     try {
       const q = await invokeBridge('listChangeQueue', { projectKey: forgeCtx?.extension?.project?.key || 'PLAT' });
       setQueue(q);
@@ -351,6 +422,7 @@ export default function App() {
   async function openHealth() {
     setBusy(true);
     setError('');
+    setDrawerTab(null);
     try {
       const h = await invokeBridge('getConnectionsHealth');
       setHealth(h);
@@ -365,6 +437,7 @@ export default function App() {
   async function openCoordination() {
     setBusy(true);
     setError('');
+    setDrawerTab(null);
     try {
       const result = await invokeBridge('listPortfolioConflicts', {
         projectKey: forgeCtx?.extension?.project?.key,
@@ -428,7 +501,8 @@ export default function App() {
     try {
       const next = await invokeBridge('importInventoryCsv', { issueKey: selectedIssueKey, csv: csvText });
       setState(next);
-      setShowImport(false);
+      setDrawerTab(null);
+      if (next.lots?.[0]?.lot) setSimLotId(next.lots[0].lot);
       flashToast('Baseline CSV imported to PostgreSQL');
     } catch (reason) {
       setError(reason.message ?? 'CSV import failed');
@@ -472,7 +546,7 @@ export default function App() {
       await new Promise((resolve) => setTimeout(resolve, 450));
       const refreshed = await invokeBridge('getCutoverState', { issueKey: selectedIssueKey });
       setState(refreshed);
-      setShowEventForm(false);
+      setDrawerTab(null);
       flashToast(`Kafka event projected for ${eventForm.lot} (v${eventForm.version})`);
     } catch (reason) {
       setError(reason.message ?? 'Could not publish inventory event');
@@ -481,17 +555,20 @@ export default function App() {
     }
   }
 
-  async function handleRunWhatIf(event) {
-    event.preventDefault();
+  async function executeWhatIf(overrides = {}) {
     setBusy(true);
     setError('');
+    const targetLot = overrides.lotId ?? simLotId;
+    const targetDisp = overrides.disposition ?? simLotDisp;
+    const resolveIssues = overrides.resolveIssues ?? simResolveAllIssues;
+    const reviewDocs = overrides.reviewDocs ?? simReviewAllDocs;
     try {
       const mutations = {
-        lotUpdates: simLotId
-          ? [{ lot: simLotId, disposition: simLotDisp, quantity: simLotDisp === 'consumed' ? 0 : undefined }]
+        lotUpdates: targetLot
+          ? [{ lot: targetLot, disposition: targetDisp, quantity: targetDisp === 'consumed' ? 0 : undefined }]
           : [],
-        resolvedIssueKeys: simResolveAllIssues ? (issue?.linkedIssues ?? []).map((i) => i.key) : [],
-        reviewedDocIds: simReviewAllDocs ? (documents ?? []).map((d) => d.id) : [],
+        resolvedIssueKeys: resolveIssues ? (issue?.linkedIssues ?? []).map((i) => i.key) : [],
+        reviewedDocIds: reviewDocs ? (documents ?? []).map((d) => d.id) : [],
       };
       const sim = await invokeBridge('runWhatIf', { issueKey: selectedIssueKey, mutations });
       setWhatIfResult(sim);
@@ -501,6 +578,11 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleRunWhatIf(event) {
+    event.preventDefault();
+    executeWhatIf();
   }
 
   async function handleSaveWave(event) {
@@ -654,18 +736,6 @@ export default function App() {
     ? lots.filter((l) => l.revision === cutover.change.fromRevision && l.quantity > 0 && l.disposition === 'available').length
     : 0;
 
-  const filteredQueueItems = useMemo(() => {
-    const q = queueFilter.trim().toLowerCase();
-    if (!q) return queue.items;
-    return queue.items.filter(
-      (item) =>
-        item.issueKey.toLowerCase().includes(q) ||
-        item.part.toLowerCase().includes(q) ||
-        (item.summary || '').toLowerCase().includes(q) ||
-        (item.sites || []).some((s) => s.toLowerCase().includes(q)),
-    );
-  }, [queue.items, queueFilter]);
-
   const queueCounts = useMemo(() => {
     const all = queue.items || [];
     return {
@@ -675,6 +745,20 @@ export default function App() {
       ready: all.filter((i) => i.verdict === 'ready-for-human-approval').length,
     };
   }, [queue.items]);
+
+  const filteredQueueItems = useMemo(() => {
+    const q = queueFilter.trim().toLowerCase();
+    return (queue.items || []).filter((item) => {
+      if (queueVerdictFilter !== 'all' && item.verdict !== queueVerdictFilter) return false;
+      if (!q) return true;
+      return (
+        item.issueKey.toLowerCase().includes(q) ||
+        item.part.toLowerCase().includes(q) ||
+        (item.summary || '').toLowerCase().includes(q) ||
+        (item.sites || []).some((s) => s.toLowerCase().includes(q))
+      );
+    });
+  }, [queue.items, queueFilter, queueVerdictFilter]);
 
   const isProjectPage = forgeCtx?.moduleKey === 'changemap-project-page';
   const projectKey = queue.projectKey || forgeCtx?.extension?.project?.key || issue?.projectKey || 'PLAT';
@@ -696,6 +780,7 @@ export default function App() {
         sub: oldLotsList.length > 0 ? `${oldLotsList[0].site} · ${cutover.change.part} Rev ${cutover.change.fromRevision}` : `Rev ${cutover.change.fromRevision} clear`,
         tone: oldAvailableLots > 0 ? 'danger' : oldLotsList.length > 0 ? 'warning' : 'success',
         pill: oldAvailableLots > 0 ? 'BLOCKER' : oldLotsList.length > 0 ? 'CHECK' : 'CLEAR',
+        targetTab: 'inventory',
       },
       {
         step: '02 · TARGET SITES & BOM',
@@ -703,6 +788,7 @@ export default function App() {
         sub: newLotsList.length > 0 ? `${newLotsList[0].lot} (${newLotsList[0].quantity}u Rev ${cutover.change.toRevision}) staged` : `${waves.length} wave(s) tracked`,
         tone: waves.some((w) => w.status === 'held') ? 'warning' : 'neutral',
         pill: waves.some((w) => w.status === 'held') ? 'HELD WAVE' : 'COORDINATE',
+        targetTab: 'waves',
       },
       {
         step: '03 · CONFLUENCE DOCS',
@@ -710,6 +796,7 @@ export default function App() {
         sub: documents.length > 0 ? `${documents.length} linked · Rev target ${cutover.change.toRevision}` : 'Attach SOP or test spec',
         tone: pendingDocs.length > 0 ? 'warning' : documents.length > 0 ? 'success' : 'neutral',
         pill: pendingDocs.length > 0 ? `${pendingDocs.length} REVIEW` : documents.length > 0 ? 'VERIFIED' : 'NONE',
+        targetTab: 'signoffs',
       },
       {
         step: '04 · JIRA RELEASE GATE',
@@ -717,13 +804,158 @@ export default function App() {
         sub: `${validSignoffs}/${totalRoles} signed · ${openJira.length} open dep(s)`,
         tone: blockersCount > 0 || validSignoffs < totalRoles ? 'danger' : 'success',
         pill: validSignoffs === totalRoles && blockersCount === 0 ? 'READY' : `${totalRoles - validSignoffs} PENDING`,
+        targetTab: 'signoffs',
       },
     ];
   }, [cutover, lots, documents, issue, waves, validSignoffs, totalRoles, blockersCount, oldAvailableLots, selectedIssueKey]);
 
+  function openFindingTarget(finding) {
+    if (finding.type.includes('stock')) {
+      const lotId = String(finding.source || '').replace(/^lot:/i, '').trim();
+      if (lotId) setSimLotId(lotId);
+      setSimLotDisp('consumed');
+      setTab('inventory');
+    } else {
+      setTab('signoffs');
+    }
+  }
+
+  function renderDrawer() {
+    if (!drawerTab || !cutover) return null;
+    const oldLot = lots.find((l) => l.revision === cutover.change.fromRevision && l.quantity > 0);
+    return (
+      <div className="drawer-backdrop" onClick={() => setDrawerTab(null)} role="presentation">
+        <aside
+          className="drawer-sheet"
+          aria-label="Inventory stream and CSV drawer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="drawer-head">
+            <div>
+              <h2 className="panel-title">Inventory Stream · {cutover.change.part}</h2>
+              <span className="ledger-detail">Updates evaluate readiness immediately after ingest.</span>
+            </div>
+            <button type="button" className="btn btn-subtle btn-icon" aria-label="Close drawer" onClick={() => setDrawerTab(null)}>
+              {Icons.close}
+            </button>
+          </div>
+
+          <div className="drawer-tabs">
+            <button
+              type="button"
+              className={`seg-btn ${drawerTab === 'event' ? 'active' : ''}`}
+              onClick={() => setDrawerTab('event')}
+            >
+              Publish Kafka Event
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${drawerTab === 'csv' ? 'active' : ''}`}
+              onClick={() => setDrawerTab('csv')}
+            >
+              Import CSV Baseline
+            </button>
+          </div>
+
+          <div className="drawer-body">
+            {drawerTab === 'event' && (
+              <form className="form-stack" onSubmit={handlePublishEvent}>
+                {oldLot && (
+                  <div className="panel" style={{ background: 'var(--bg-subtle)' }}>
+                    <div className="panel-body" style={{ padding: '10px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span className="ledger-detail">
+                        Quick fill: consume <strong className="mono">{oldLot.lot}</strong> ({oldLot.quantity}u)
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-neutral btn-sm"
+                        onClick={() => setEventForm({
+                          lot: oldLot.lot,
+                          revision: oldLot.revision,
+                          site: oldLot.site,
+                          quantity: '0',
+                          disposition: 'consumed',
+                          version: String((oldLot.version ?? 0) + 1),
+                        })}
+                      >
+                        Prefill Consume
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="field-grid-2">
+                  <label className="field">
+                    <span className="field-label">Lot ID</span>
+                    <input className="input mono" required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Revision</span>
+                    <input className="input mono" required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Plant / Site</span>
+                    <input className="input" required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Quantity</span>
+                    <input className="input mono" required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Disposition</span>
+                    <select className="select mono" value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
+                      <option value="available">available</option>
+                      <option value="quarantined">quarantined</option>
+                      <option value="consumed">consumed</option>
+                      <option value="scrapped">scrapped</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span className="field-label">Monotonic Version</span>
+                    <input className="input mono" required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} />
+                  </label>
+                </div>
+
+                <div className="btn-row" style={{ marginTop: 6 }}>
+                  <button type="submit" className="btn btn-primary" disabled={busy}>
+                    {busy ? 'Publishing…' : 'Publish Kafka Event'}
+                  </button>
+                  <button type="button" className="btn btn-subtle" onClick={() => setDrawerTab(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {drawerTab === 'csv' && (
+              <form className="form-stack" onSubmit={handleImportCsv}>
+                <div className="btn-row">
+                  <button type="button" className="btn btn-neutral btn-sm" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Load SNS-400</button>
+                  <button type="button" className="btn btn-neutral btn-sm" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Load VLV-210</button>
+                </div>
+                <label className="field">
+                  <span className="field-label">Inventory CSV Payload</span>
+                  <textarea className="textarea" rows={7} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
+                </label>
+                <div className="btn-row">
+                  <button type="submit" className="btn btn-primary" disabled={busy}>
+                    {busy ? 'Importing…' : 'Import Baseline'}
+                  </button>
+                  <button type="button" className="btn btn-subtle" onClick={() => setDrawerTab(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </aside>
+      </div>
+    );
+  }
+
   function renderWorkspaceBody() {
     if (!error && !state) {
-      return <p className="empty-note">Loading Jira, Confluence, and Redpanda inventory context…</p>;
+      return <WorkspaceSkeleton />;
     }
     if (!issue) return null;
 
@@ -775,7 +1007,7 @@ export default function App() {
                 <div className="spec-cell-action">
                   <button
                     type="button"
-                    className="btn btn-subtle"
+                    className="btn btn-subtle btn-sm"
                     onClick={() => setEditing(true)}
                     disabled={busy}
                   >
@@ -815,7 +1047,7 @@ export default function App() {
                 <div className="btn-row">
                   <button
                     type="button"
-                    className="btn btn-subtle"
+                    className="btn btn-subtle btn-sm"
                     onClick={() => handleApplySampleSpec('SNS-400')}
                     disabled={busy}
                   >
@@ -823,7 +1055,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    className="btn btn-subtle"
+                    className="btn btn-subtle btn-sm"
                     onClick={() => handleApplySampleSpec('VLV-210')}
                     disabled={busy}
                   >
@@ -831,7 +1063,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    className="btn btn-cobalt"
+                    className="btn btn-cobalt btn-sm"
                     onClick={() => handleSaveAndSeedSample('SNS-400')}
                     disabled={busy}
                   >
@@ -840,7 +1072,7 @@ export default function App() {
                   {cutover && (
                     <button
                       type="button"
-                      className="btn btn-neutral"
+                      className="btn btn-neutral btn-sm"
                       onClick={() => { setForm(toFormState(cutover)); setEditing(false); }}
                       disabled={busy}
                     >
@@ -879,7 +1111,7 @@ export default function App() {
                     <span className="panel-title">Linked Confluence / Test Instructions</span>
                     <button
                       type="button"
-                      className="btn btn-neutral"
+                      className="btn btn-neutral btn-sm"
                       onClick={() => setForm((p) => ({ ...p, documentLinks: [...p.documentLinks, { id: '', title: '', reviewedRevision: '', url: '' }] }))}
                     >
                       + Add document
@@ -894,7 +1126,7 @@ export default function App() {
                         <input className="input mono" placeholder="Page ID" value={doc.id} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, id: e.target.value } : d)) }))} />
                         <input className="input" placeholder="Document title" value={doc.title} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, title: e.target.value } : d)) }))} />
                         <input className="input mono" placeholder="Rev" value={doc.reviewedRevision ?? ''} onChange={(e) => setForm((p) => ({ ...p, documentLinks: p.documentLinks.map((d, i) => (i === index ? { ...d, reviewedRevision: e.target.value } : d)) }))} />
-                        <button type="button" className="btn btn-danger-ghost" onClick={() => setForm((p) => ({ ...p, documentLinks: p.documentLinks.filter((_, i) => i !== index) }))}>Remove</button>
+                        <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => setForm((p) => ({ ...p, documentLinks: p.documentLinks.filter((_, i) => i !== index) }))}>Remove</button>
                       </div>
                     ))}
                   </div>
@@ -911,25 +1143,29 @@ export default function App() {
 
           {cutover && !editing && tab === 'overview' && (
             <>
-              {/* 4-Stage Blast Radius Trace */}
+              {/* Clickable 4-Stage Blast Radius Trace */}
               <section className="trace-panel" aria-label="Change blast-radius trace">
                 <div className="trace-head">
                   <span className="panel-title">Change Blast-Radius Trace · {issue.key}</span>
                   <span className="panel-sub" style={{ color: blockersCount > 0 ? 'var(--danger)' : 'var(--ok)' }}>
-                    {evaluation.findings.length} finding(s) · {blockersCount} blocker(s)
+                    Click any stage to inspect · {blockersCount} blocker(s)
                   </span>
                 </div>
                 <div className="trace-grid">
                   {blastStages.map((st, idx) => (
                     <React.Fragment key={st.step}>
-                      <div className={`trace-node tone-${st.tone}`}>
+                      <button
+                        type="button"
+                        className={`trace-node tone-${st.tone}`}
+                        onClick={() => setTab(st.targetTab)}
+                      >
                         <div className="trace-node-top">
                           <span className="trace-step">{st.step}</span>
                           <span className={`trace-pill ${st.tone}`}>{st.pill}</span>
                         </div>
                         <span className="trace-title">{st.title}</span>
                         <span className="trace-sub">{st.sub}</span>
-                      </div>
+                      </button>
                       {idx < blastStages.length - 1 && (
                         <div className="trace-arrow">{Icons.arrowRight}</div>
                       )}
@@ -941,7 +1177,6 @@ export default function App() {
               {/* 65 / 35 Split */}
               <div className="split-grid">
                 <div className="col-stack">
-                  {/* Findings Ledger */}
                   <section className="panel">
                     <div className="panel-head">
                       <h2 className="panel-title">Policy Findings &amp; Release Gates</h2>
@@ -968,10 +1203,10 @@ export default function App() {
                             </div>
                             <button
                               type="button"
-                              className="btn btn-neutral"
-                              onClick={() => setTab(finding.type.includes('stock') ? 'inventory' : 'signoffs')}
+                              className="btn btn-neutral btn-sm"
+                              onClick={() => openFindingTarget(finding)}
                             >
-                              {finding.type.includes('stock') ? 'Simulate' : 'Inspect'}
+                              {finding.type.includes('stock') ? 'Simulate Fix →' : 'Inspect →'}
                             </button>
                           </div>
                         );
@@ -979,19 +1214,21 @@ export default function App() {
                     )}
                   </section>
 
-                  {/* Live Inventory Snapshot */}
                   <section className="panel">
                     <div className="panel-head">
                       <h2 className="panel-title">Live Inventory Snapshot</h2>
                       <div className="btn-row">
                         <span className="panel-sub">{lots.length} active lot(s) · {cutover.change.part}</span>
-                        <button type="button" className="btn btn-subtle" onClick={() => setTab('inventory')}>
-                          Manage / What-If →
+                        <button type="button" className="btn btn-neutral btn-sm" onClick={() => setDrawerTab('event')} disabled={busy}>
+                          Stream Event
+                        </button>
+                        <button type="button" className="btn btn-subtle btn-sm" onClick={() => setTab('inventory')}>
+                          What-If →
                         </button>
                       </div>
                     </div>
                     {lots.length === 0 ? (
-                      <p className="empty-note">No inventory lots streamed yet for {cutover.change.part}. Open Inventory &amp; What-If to import CSV or publish a Kafka event.</p>
+                      <p className="empty-note">No inventory lots streamed yet for {cutover.change.part}. Use Stream Event to publish or import CSV.</p>
                     ) : (
                       <div className="table-scroll">
                         <table className="data-table">
@@ -1029,7 +1266,6 @@ export default function App() {
                     )}
                   </section>
 
-                  {/* Connected Jira / Confluence / Teamwork Graph */}
                   <section className="panel">
                     <div className="panel-head">
                       <h2 className="panel-title">Connected Context (Jira, Confluence &amp; Teamwork Graph)</h2>
@@ -1086,15 +1322,25 @@ export default function App() {
                 {/* Right Column: Human Approval Gate & Stamp */}
                 <div className="col-stack">
                   <section className="panel">
-                    <div className="panel-head">
+                    <div className="panel-head" style={{ borderBottom: 'none' }}>
                       <h2 className="panel-title">{Icons.shield} Human Approval Gate</h2>
                       <span className="mono" style={{ fontWeight: 600, color: 'var(--cobalt)' }}>
                         {validSignoffs} / {totalRoles}
                       </span>
                     </div>
+                    <div className="gate-progress-bar" aria-hidden="true">
+                      {evaluation.reviews.map((r) => (
+                        <div
+                          key={r.role}
+                          className={`gate-seg ${r.status === 'valid' ? 'ok' : r.status === 'blocked-missing-evidence' ? 'danger' : 'warn'}`}
+                        />
+                      ))}
+                    </div>
+
                     {evaluation.reviews.map((review) => {
                       const isSigned = review.status === 'valid';
                       const blockedMissing = review.status === 'blocked-missing-evidence';
+                      const label = REVIEW_STATUS_LABELS[review.status] || review.status;
                       return (
                         <div className="ledger-row" key={review.role}>
                           <div className="ledger-row-main">
@@ -1103,12 +1349,16 @@ export default function App() {
                               <span className="ledger-title">{formatRole(review.role)}</span>
                             </div>
                             <span className="ledger-detail mono">
-                              {isSigned ? `Attested · ${review.fingerprint.slice(0, 14)}…` : blockedMissing ? 'Missing source evidence' : review.status}
+                              {isSigned
+                                ? `Signed · ${review.fingerprint.slice(0, 12)}…`
+                                : review.status === 'needs-review'
+                                  ? 'Evidence changed — re-sign required'
+                                  : label}
                             </span>
                           </div>
                           <button
                             type="button"
-                            className={`btn ${isSigned ? 'btn-subtle' : 'btn-neutral'}`}
+                            className={`btn btn-sm ${isSigned ? 'btn-subtle' : 'btn-neutral'}`}
                             disabled={busy || isSigned || blockedMissing}
                             onClick={() => handleSignoff(review)}
                           >
@@ -1119,13 +1369,13 @@ export default function App() {
                     })}
                     <div className="gate-footer">
                       <p className="gate-footer-note">
-                        Human release requires zero old-revision blockers and all {totalRoles} role attestations.
+                        Human release requires zero old-revision blockers and all {totalRoles} current role attestations.
                       </p>
                       <div className="btn-row">
-                        <button type="button" className="btn btn-neutral" onClick={() => setTab('signoffs')}>
+                        <button type="button" className="btn btn-neutral btn-sm" onClick={() => setTab('signoffs')}>
                           Manage Tasks
                         </button>
-                        <button type="button" className="btn btn-primary" onClick={() => setTab('inventory')}>
+                        <button type="button" className="btn btn-primary btn-sm" onClick={() => setTab('inventory')}>
                           Open What-If
                         </button>
                       </div>
@@ -1142,10 +1392,10 @@ export default function App() {
                         {passports.length} snapshot(s) frozen · Immutable audit dossier
                       </span>
                       <div className="btn-row" style={{ marginTop: 4 }}>
-                        <button type="button" className="btn btn-neutral" disabled={busy} onClick={handleCapturePassport}>
+                        <button type="button" className="btn btn-neutral btn-sm" disabled={busy} onClick={handleCapturePassport}>
                           Freeze Snapshot
                         </button>
-                        <button type="button" className="btn btn-subtle" onClick={() => setTab('passport')}>
+                        <button type="button" className="btn btn-subtle btn-sm" onClick={() => setTab('passport')}>
                           View Dossier →
                         </button>
                       </div>
@@ -1158,73 +1408,31 @@ export default function App() {
 
           {cutover && !editing && tab === 'inventory' && (
             <div className="split-even">
-              {/* Left: Live Inventory + Import CSV / Publish Kafka Event */}
               <section className="panel">
                 <div className="panel-head">
                   <h2 className="panel-title">Live Inventory Projection · {cutover.change.part}</h2>
                   <div className="btn-row">
                     <button
                       type="button"
-                      className="btn btn-neutral"
-                      onClick={() => { setShowImport((p) => !p); setShowEventForm(false); }}
+                      className="btn btn-neutral btn-sm"
+                      onClick={() => setDrawerTab('csv')}
                       disabled={busy}
                     >
-                      {showImport ? 'Close CSV' : 'Import CSV'}
+                      Import CSV
                     </button>
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      onClick={() => { setShowEventForm((p) => !p); setShowImport(false); }}
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setDrawerTab('event')}
                       disabled={busy}
                     >
-                      {showEventForm ? 'Close Event' : 'Publish Kafka Event'}
+                      Publish Kafka Event
                     </button>
                   </div>
                 </div>
 
-                {showImport && (
-                  <form className="subdrawer" onSubmit={handleImportCsv}>
-                    <div className="btn-row" style={{ justifyContent: 'space-between' }}>
-                      <span className="panel-title">CSV Baseline Import</span>
-                      <div className="btn-row">
-                        <button type="button" className="btn btn-subtle" onClick={() => setCsvText(SAMPLE_CSVS['SNS-400'])}>Sample SNS-400</button>
-                        <button type="button" className="btn btn-subtle" onClick={() => setCsvText(SAMPLE_CSVS['VLV-210'])}>Sample VLV-210</button>
-                      </div>
-                    </div>
-                    <textarea className="textarea" rows={4} required value={csvText} onChange={(e) => setCsvText(e.target.value)} />
-                    <div className="btn-row">
-                      <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Importing…' : 'Upload Baseline'}</button>
-                    </div>
-                  </form>
-                )}
-
-                {showEventForm && (
-                  <form className="subdrawer" onSubmit={handlePublishEvent}>
-                    <span className="panel-title">Publish Versioned Inventory Event → Redpanda / Kafka</span>
-                    <div className="field-grid-3">
-                      <label className="field"><span className="field-label">Lot ID</span><input className="input mono" required value={eventForm.lot} onChange={(e) => setEventForm({ ...eventForm, lot: e.target.value })} /></label>
-                      <label className="field"><span className="field-label">Revision</span><input className="input mono" required value={eventForm.revision} onChange={(e) => setEventForm({ ...eventForm, revision: e.target.value })} /></label>
-                      <label className="field"><span className="field-label">Site</span><input className="input" required value={eventForm.site} onChange={(e) => setEventForm({ ...eventForm, site: e.target.value })} /></label>
-                      <label className="field"><span className="field-label">Quantity</span><input className="input mono" required type="number" min="0" value={eventForm.quantity} onChange={(e) => setEventForm({ ...eventForm, quantity: e.target.value })} /></label>
-                      <label className="field">
-                        <span className="field-label">Disposition</span>
-                        <select className="select mono" value={eventForm.disposition} onChange={(e) => setEventForm({ ...eventForm, disposition: e.target.value })}>
-                          <option value="available">available</option>
-                          <option value="quarantined">quarantined</option>
-                          <option value="consumed">consumed</option>
-                          <option value="scrapped">scrapped</option>
-                        </select>
-                      </label>
-                      <label className="field"><span className="field-label">Version</span><input className="input mono" required type="number" min="1" value={eventForm.version} onChange={(e) => setEventForm({ ...eventForm, version: e.target.value })} /></label>
-                    </div>
-                    <div className="btn-row">
-                      <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Publishing…' : 'Queue Kafka Event'}</button>
-                    </div>
-                  </form>
-                )}
-
                 {lots.length === 0 ? (
-                  <p className="empty-note">No inventory lots recorded for {cutover.change.part}.</p>
+                  <p className="empty-note">No inventory lots recorded for {cutover.change.part}. Click Import CSV or Publish Kafka Event to stream lot data.</p>
                 ) : (
                   <div className="table-scroll">
                     <table className="data-table">
@@ -1262,7 +1470,7 @@ export default function App() {
                 )}
               </section>
 
-              {/* Right: Counterfactual What-If Matrix (Frame 3 Left) */}
+              {/* Right: Counterfactual What-If Matrix */}
               <section className="panel">
                 <div className="panel-head">
                   <h2 className="panel-title">{Icons.bolt} Counterfactual What-If Matrix</h2>
@@ -1270,21 +1478,44 @@ export default function App() {
                 </div>
 
                 <form className="sim-controls" onSubmit={handleRunWhatIf}>
+                  <div className="preset-strip">
+                    <span className="spec-cell-k">Quick Hypothesis:</span>
+                    <button
+                      type="button"
+                      className="btn btn-neutral btn-sm"
+                      disabled={busy}
+                      onClick={() => {
+                        const old = lots.find((l) => l.revision === cutover.change.fromRevision) || lots[0];
+                        if (old) setSimLotId(old.lot);
+                        setSimLotDisp('consumed');
+                        setSimResolveAllIssues(true);
+                        setSimReviewAllDocs(true);
+                        executeWhatIf({ lotId: old?.lot || simLotId, disposition: 'consumed', resolveIssues: true, reviewDocs: true });
+                      }}
+                    >
+                      Clear All Blockers
+                    </button>
+                  </div>
+
                   <div className="field-grid-2">
                     <label className="field">
-                      <span className="field-label">Target Lot ID</span>
-                      <input
-                        className="input mono"
-                        list="lot-suggestions"
-                        value={simLotId}
-                        onChange={(e) => setSimLotId(e.target.value)}
-                        placeholder="LOT-101"
-                      />
-                      <datalist id="lot-suggestions">
-                        {lots.map((l) => (
-                          <option key={l.lot} value={l.lot}>{l.lot} (Rev {l.revision} · {l.quantity}u)</option>
-                        ))}
-                      </datalist>
+                      <span className="field-label">Target Lot</span>
+                      {lots.length > 0 ? (
+                        <select className="select mono" value={simLotId} onChange={(e) => setSimLotId(e.target.value)}>
+                          {lots.map((l) => (
+                            <option key={l.lot} value={l.lot}>
+                              {l.lot} (Rev {l.revision} · {l.quantity}u @ {l.site})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="input mono"
+                          value={simLotId}
+                          onChange={(e) => setSimLotId(e.target.value)}
+                          placeholder="LOT-101"
+                        />
+                      )}
                     </label>
                     <label className="field">
                       <span className="field-label">Simulated Disposition</span>
@@ -1341,7 +1572,7 @@ export default function App() {
                   </div>
                 ) : (
                   <p className="empty-note">
-                    Select a target lot and hypothesis above, then run simulation to compare baseline vs. counterfactual release readiness.
+                    Pick a hypothesis or click <strong>Clear All Blockers</strong> above to preview how stock disposition shifts release readiness.
                   </p>
                 )}
 
@@ -1365,6 +1596,7 @@ export default function App() {
                   const existingTask = cutover.reviewTasks?.[review.role];
                   const isSigned = review.status === 'valid';
                   const blockedMissing = review.status === 'blocked-missing-evidence';
+                  const pillLabel = REVIEW_STATUS_LABELS[review.status] || review.status;
                   return (
                     <div className="ledger-row" key={review.role}>
                       <div className="ledger-row-main">
@@ -1372,7 +1604,7 @@ export default function App() {
                           <span className={`led ${isSigned ? 'led-success' : blockedMissing ? 'led-danger' : 'led-warning'}`} />
                           <span className="ledger-title">{formatRole(review.role)}</span>
                           <StatusBadge tone={isSigned ? 'success' : blockedMissing ? 'danger' : 'warning'}>
-                            {review.status}
+                            {pillLabel}
                           </StatusBadge>
                         </div>
                         <span className="ledger-detail mono">Fingerprint: {review.fingerprint.slice(0, 18)}…</span>
@@ -1383,16 +1615,16 @@ export default function App() {
                         {!existingTask && (
                           confirmRole === review.role ? (
                             <>
-                              <button type="button" className="btn btn-cobalt" disabled={busy} onClick={() => handleCreateTask(review.role)}>Confirm</button>
-                              <button type="button" className="btn btn-subtle" disabled={busy} onClick={() => setConfirmRole('')}>Cancel</button>
+                              <button type="button" className="btn btn-cobalt btn-sm" disabled={busy} onClick={() => handleCreateTask(review.role)}>Confirm</button>
+                              <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={() => setConfirmRole('')}>Cancel</button>
                             </>
                           ) : (
-                            <button type="button" className="btn btn-neutral" disabled={busy} onClick={() => setConfirmRole(review.role)}>Create Task</button>
+                            <button type="button" className="btn btn-neutral btn-sm" disabled={busy} onClick={() => setConfirmRole(review.role)}>Create Task</button>
                           )
                         )}
                         <button
                           type="button"
-                          className="btn btn-primary"
+                          className="btn btn-primary btn-sm"
                           disabled={busy || isSigned || blockedMissing}
                           onClick={() => handleSignoff(review)}
                         >
@@ -1493,13 +1725,13 @@ export default function App() {
                   <div className="btn-row">
                     <button
                       type="button"
-                      className="btn btn-neutral"
+                      className="btn btn-neutral btn-sm"
                       onClick={() => window.print()}
                       disabled={busy || passports.length === 0}
                     >
                       Print / Save PDF
                     </button>
-                    <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={handleCapturePassport} disabled={busy}>
                       Capture Immutable Passport
                     </button>
                   </div>
@@ -1534,7 +1766,7 @@ export default function App() {
                       <div className="btn-row print-hide" style={{ marginTop: 8 }}>
                         <button
                           type="button"
-                          className="btn btn-neutral"
+                          className="btn btn-neutral btn-sm"
                           onClick={() => handleDownloadPassportJson(pp)}
                           disabled={busy}
                         >
@@ -1544,7 +1776,7 @@ export default function App() {
                           <>
                             <button
                               type="button"
-                              className="btn btn-cobalt"
+                              className="btn btn-cobalt btn-sm"
                               disabled={busy}
                               onClick={() => handlePostPassportComment(pp.passportId)}
                             >
@@ -1552,7 +1784,7 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              className="btn btn-subtle"
+                              className="btn btn-subtle btn-sm"
                               disabled={busy}
                               onClick={() => setConfirmPassportCommentId('')}
                             >
@@ -1562,7 +1794,7 @@ export default function App() {
                         ) : (
                           <button
                             type="button"
-                            className="btn btn-subtle"
+                            className="btn btn-subtle btn-sm"
                             disabled={busy}
                             onClick={() => setConfirmPassportCommentId(pp.passportId)}
                           >
@@ -1601,14 +1833,18 @@ export default function App() {
   }
 
   // =========================================================================
-  // COMPACT JIRA ISSUE PANEL MODE (Frame 4)
+  // COMPACT JIRA ISSUE PANEL MODE
   // =========================================================================
   if (forgeCtx && !isProjectPage && viewMode === 'workspace') {
     const topFinding = evaluation?.findings?.[0];
     return (
       <main className="issue-panel-shell">
-        {error && <div className="alert-strip alert-error" role="alert" style={{ margin: '10px 12px 0' }}>{error}</div>}
-        {toast && <div className="alert-strip alert-info" role="status" style={{ margin: '10px 12px 0' }}>{toast}</div>}
+        {error && (
+          <div className="alert-strip alert-error" role="alert" style={{ margin: '10px 12px 0' }}>
+            <span>{error}</span>
+            <button type="button" className="btn btn-subtle btn-icon" aria-label="Dismiss error" onClick={() => setError('')}>{Icons.close}</button>
+          </div>
+        )}
 
         <div className="panel-header-compact">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -1674,7 +1910,7 @@ export default function App() {
                       <span style={{ fontSize: 12, fontWeight: 500 }}>{formatRole(rl.role)}</span>
                     </div>
                     <span className="mono" style={{ fontSize: 10.5, fontWeight: 600, color: ok ? 'var(--ok)' : 'var(--warn)' }}>
-                      {ok ? 'SIGNED' : 'PENDING'}
+                      {REVIEW_STATUS_LABELS[rl.status] || rl.status}
                     </span>
                   </div>
                 );
@@ -1684,21 +1920,28 @@ export default function App() {
         </div>
 
         <div className="panel-footer-bar">
-          <button type="button" className="btn btn-neutral" onClick={() => { setEditing(true); setPanelExpanded(true); }} disabled={busy}>
+          <button type="button" className="btn btn-neutral btn-sm" onClick={() => { setEditing(true); setPanelExpanded(true); }} disabled={busy}>
             Edit Spec
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setPanelExpanded((p) => !p)} disabled={busy}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setPanelExpanded((p) => !p)} disabled={busy}>
             {panelExpanded ? 'Collapse Full Controls' : 'Open Control Tower'}
           </button>
         </div>
 
         {panelExpanded && renderWorkspaceBody()}
+        {renderDrawer()}
+        {toast && (
+          <div className="toast-floating" role="status">
+            <span>{toast}</span>
+            <button type="button" className="toast-close" aria-label="Dismiss toast" onClick={() => setToast('')}>×</button>
+          </div>
+        )}
       </main>
     );
   }
 
   // =========================================================================
-  // DESKTOP CONTROL TOWER SHELL (Frames 1, 2, 3)
+  // DESKTOP CONTROL TOWER SHELL
   // =========================================================================
   return (
     <div className="tower-shell">
@@ -1710,6 +1953,8 @@ export default function App() {
         portfolioCount={portfolio?.alerts?.length}
         health={health}
         inventoryConnected={state?.inventoryConnected}
+        openKeyInput={openKeyInput}
+        setOpenKeyInput={setOpenKeyInput}
         busy={busy}
         onSelectQueue={openQueue}
         onSelectCoordination={openCoordination}
@@ -1718,10 +1963,11 @@ export default function App() {
       />
 
       <main className="tower-main">
-        {/* Top Utility Bar */}
         <header className="utility-bar">
           <div className="breadcrumb">
-            <span className="crumb-proj">{projectKey}</span>
+            <button type="button" className="crumb-link" onClick={openQueue}>
+              {projectKey}
+            </button>
             <span className="crumb-sep">/</span>
             {viewMode === 'workspace' && issue ? (
               <>
@@ -1741,87 +1987,44 @@ export default function App() {
           </div>
 
           <div className="utility-actions">
-            {viewMode === 'queue' ? (
-              <div className="search-box">
-                {Icons.search}
-                <input
-                  className="search-input"
-                  placeholder="Filter part, site, key…"
-                  value={queueFilter}
-                  onChange={(e) => setQueueFilter(e.target.value)}
-                />
-              </div>
-            ) : (
-              <form
-                className="search-box"
-                onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput); }}
-              >
-                {Icons.search}
-                <input
-                  className="search-input"
-                  placeholder="Jump to key (e.g. PLAT-1)…"
-                  value={openKeyInput}
-                  onChange={(e) => setOpenKeyInput(e.target.value)}
-                />
-              </form>
-            )}
-
             {viewMode === 'workspace' && cutover && !editing && (
               <>
                 <button
                   type="button"
-                  className="btn btn-neutral"
-                  onClick={() => { setTab('inventory'); setShowEventForm(true); setShowImport(false); }}
+                  className="btn btn-neutral btn-sm"
+                  onClick={() => setDrawerTab('event')}
                   disabled={busy}
                 >
-                  Publish Event
+                  Stream Event
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-neutral"
-                  onClick={() => { setTab('inventory'); setShowImport(true); setShowEventForm(false); }}
-                  disabled={busy}
-                >
-                  Import CSV
-                </button>
-                <button type="button" className="btn btn-primary" onClick={handleCapturePassport} disabled={busy}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleCapturePassport} disabled={busy}>
                   Capture Passport
                 </button>
               </>
             )}
 
             {viewMode === 'queue' && (
-              <>
-                <button type="button" className="btn btn-neutral" onClick={openQueue} disabled={busy}>
-                  {busy ? 'Syncing…' : 'Sync Stream'}
-                </button>
-                <form onSubmit={(e) => { e.preventDefault(); openWorkspace(openKeyInput || 'PLAT-1'); }} style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    className="input mono"
-                    style={{ width: 112, height: 32 }}
-                    placeholder="PLAT-1"
-                    value={openKeyInput}
-                    onChange={(e) => setOpenKeyInput(e.target.value)}
-                  />
-                  <button type="submit" className="btn btn-primary" disabled={busy}>Open Cutover</button>
-                </form>
-              </>
+              <button type="button" className="btn btn-neutral btn-sm" onClick={openQueue} disabled={busy}>
+                {busy ? 'Syncing…' : 'Sync Queue'}
+              </button>
             )}
 
             {viewMode === 'workspace' && issue && (
-              <button type="button" className="btn btn-subtle" onClick={handleRefresh} disabled={busy}>
+              <button type="button" className="btn btn-subtle btn-sm" onClick={handleRefresh} disabled={busy}>
                 {busy ? 'Syncing…' : 'Sync'}
               </button>
             )}
           </div>
         </header>
 
-        {error && <div className="alert-strip alert-error" role="alert">{error}</div>}
-        {toast && <div className="alert-strip alert-info" role="status">{toast}</div>}
+        {error && (
+          <div className="alert-strip alert-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="btn btn-subtle btn-icon" aria-label="Dismiss error" onClick={() => setError('')}>{Icons.close}</button>
+          </div>
+        )}
 
-        {/* ============================================================
-            FRAME 2: CHANGE QUEUE & PORTFOLIO VIEW
-           ============================================================ */}
+        {/* FRAME 2: CHANGE QUEUE & PORTFOLIO VIEW */}
         {viewMode === 'queue' && (
           <>
             <section className="spec-header" style={{ paddingBottom: 18 }}>
@@ -1855,11 +2058,38 @@ export default function App() {
 
             <div className="canvas">
               <section className="panel">
+                <div className="filter-bar">
+                  <div className="segmented" role="tablist" aria-label="Filter queue by verdict">
+                    <button type="button" className={`seg-btn ${queueVerdictFilter === 'all' ? 'active' : ''}`} onClick={() => setQueueVerdictFilter('all')}>
+                      All ({queueCounts.total})
+                    </button>
+                    <button type="button" className={`seg-btn ${queueVerdictFilter === 'blocked' ? 'active' : ''}`} onClick={() => setQueueVerdictFilter('blocked')}>
+                      Blocked ({queueCounts.blocked})
+                    </button>
+                    <button type="button" className={`seg-btn ${queueVerdictFilter === 'review-in-progress' ? 'active' : ''}`} onClick={() => setQueueVerdictFilter('review-in-progress')}>
+                      In Review ({queueCounts.review})
+                    </button>
+                    <button type="button" className={`seg-btn ${queueVerdictFilter === 'ready-for-human-approval' ? 'active' : ''}`} onClick={() => setQueueVerdictFilter('ready-for-human-approval')}>
+                      Ready ({queueCounts.ready})
+                    </button>
+                  </div>
+
+                  <div className="search-box">
+                    {Icons.search}
+                    <input
+                      className="search-input"
+                      placeholder="Filter part, site, or issue…"
+                      value={queueFilter}
+                      onChange={(e) => setQueueFilter(e.target.value)}
+                    />
+                  </div>
+                </div>
+
                 {filteredQueueItems.length === 0 ? (
                   <div className="panel-body form-stack">
                     <p className="empty-note" style={{ padding: 0 }}>
                       {queue.items.length === 0
-                        ? `No cutovers configured in ${projectKey} yet. Enter any Jira issue key (for example ${projectKey}-1) in the bar above, or open a blank issue and click "Save & Import Sample Stock".`
+                        ? `No cutovers configured in ${projectKey} yet. Enter any Jira issue key in the sidebar (for example ${projectKey}-1) or click below to configure.`
                         : 'No cutovers match the current filter.'}
                     </p>
                     {queue.items.length === 0 && (
@@ -1896,7 +2126,11 @@ export default function App() {
                         {filteredQueueItems.map((item) => {
                           const meta = VERDICT_META[item.verdict] ?? VERDICT_META['needs-information'];
                           return (
-                            <tr key={item.issueKey}>
+                            <tr
+                              key={item.issueKey}
+                              className="tr-clickable"
+                              onClick={() => openWorkspace(item.issueKey)}
+                            >
                               <td className="mono" style={{ fontWeight: 600, color: 'var(--cobalt)' }}>{item.issueKey}</td>
                               <td>
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
@@ -1912,10 +2146,10 @@ export default function App() {
                                   {meta.label} · {item.blockerCount}
                                 </StatusBadge>
                               </td>
-                              <td>
+                              <td onClick={(e) => e.stopPropagation()}>
                                 <button
                                   type="button"
-                                  className={`btn ${item.verdict === 'blocked' ? 'btn-primary' : 'btn-neutral'}`}
+                                  className={`btn btn-sm ${item.verdict === 'blocked' ? 'btn-primary' : 'btn-neutral'}`}
                                   onClick={() => openWorkspace(item.issueKey)}
                                   disabled={busy}
                                 >
@@ -1939,7 +2173,7 @@ export default function App() {
                       Redpanda Serverless Kafka + Render Ingest Worker + Jira/Confluence Cloud synchronized via fail-open verification.
                     </span>
                   </div>
-                  <button type="button" className="btn btn-neutral" onClick={openHealth} disabled={busy}>
+                  <button type="button" className="btn btn-neutral btn-sm" onClick={openHealth} disabled={busy}>
                     View Diagnostics
                   </button>
                 </div>
@@ -1948,9 +2182,7 @@ export default function App() {
           </>
         )}
 
-        {/* ============================================================
-            COORDINATION VIEW
-           ============================================================ */}
+        {/* COORDINATION VIEW */}
         {viewMode === 'coordination' && portfolio && (
           <>
             <section className="spec-header" style={{ paddingBottom: 18 }}>
@@ -1978,7 +2210,7 @@ export default function App() {
 
             <div className="canvas">
               {portfolio.truncated && (
-                <div className="alert-strip alert-info" style={{ margin: 0 }}>
+                <div className="alert-strip alert-error" style={{ margin: 0, background: 'var(--cobalt-tint)', borderColor: 'var(--cobalt-border)', color: 'var(--cobalt)' }}>
                   The project has more than 250 indexed changes; showing the first 250.
                 </div>
               )}
@@ -2015,7 +2247,7 @@ export default function App() {
                         <div className="diff-col" key={change.issueKey}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <strong className="mono" style={{ color: 'var(--cobalt)' }}>{change.issueKey}</strong>
-                            <button type="button" className="btn btn-neutral" onClick={() => openWorkspace(change.issueKey)} disabled={busy}>
+                            <button type="button" className="btn btn-neutral btn-sm" onClick={() => openWorkspace(change.issueKey)} disabled={busy}>
                               Open →
                             </button>
                           </div>
@@ -2033,9 +2265,7 @@ export default function App() {
           </>
         )}
 
-        {/* ============================================================
-            CONNECTIONS HEALTH VIEW
-           ============================================================ */}
+        {/* CONNECTIONS HEALTH VIEW */}
         {viewMode === 'health' && (
           <>
             <section className="spec-header" style={{ paddingBottom: 18 }}>
@@ -2044,7 +2274,7 @@ export default function App() {
                   <h1 className="spec-title">Platform Connections &amp; Health</h1>
                   <span className="ledger-detail">Live status across Redpanda Cloud, Render compute backend, and Atlassian Forge storage.</span>
                 </div>
-                <button type="button" className="btn btn-neutral" onClick={openHealth} disabled={busy}>
+                <button type="button" className="btn btn-neutral btn-sm" onClick={openHealth} disabled={busy}>
                   {busy ? 'Probing…' : 'Re-check Health'}
                 </button>
               </div>
@@ -2087,6 +2317,17 @@ export default function App() {
 
         {viewMode === 'workspace' && renderWorkspaceBody()}
       </main>
+
+      {renderDrawer()}
+
+      {toast && (
+        <div className="toast-floating" role="status">
+          <span>{toast}</span>
+          <button type="button" className="toast-close" aria-label="Dismiss toast" onClick={() => setToast('')}>
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }
