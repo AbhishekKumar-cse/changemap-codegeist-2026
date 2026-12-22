@@ -1,6 +1,8 @@
 import { computeCutoverEconomics } from '@changemap/domain/economics';
 import { detectPortfolioConflicts } from '@changemap/domain/portfolio-conflicts';
 
+let nextPreviewTaskNum = 10;
+
 const STREAM_EVENTS = [
   {
     eventId: 'evt-seed-102',
@@ -319,7 +321,7 @@ export async function invokeBridge(fn, payload = {}) {
       entry.cutover.passports = [...(entry.cutover.passports ?? []), snap];
       entry.cutover.history = [...entry.cutover.history, { at: now, summary: `Captured Passport ${snap.passportId} (${snap.verdict})` }];
     } else if (fn === 'createReviewTask') {
-      const key = `PLAT-${10 + Object.keys(entry.cutover.reviewTasks ?? {}).length}`;
+      const key = `PLAT-${nextPreviewTaskNum++}`;
       entry.cutover.reviewTasks = { ...(entry.cutover.reviewTasks ?? {}), [payload.role]: { key } };
       entry.cutover.history = [...entry.cutover.history, { at: now, summary: `Created ${payload.role} review task ${key}` }];
     } else if (fn === 'postPassportComment') {
@@ -374,23 +376,24 @@ export async function invokeBridge(fn, payload = {}) {
       return { items: q.items };
     } else if (fn === 'runDriftCheck') {
       const q = await invokeBridge('listChangeQueue');
+      const results = q.items.map((i) => ({
+        issueKey: i.issueKey,
+        part: i.part,
+        changed: false,
+        regressed: false,
+        prevVerdict: i.verdict,
+        nextVerdict: i.verdict,
+        nextBlockers: i.blockerCount,
+        commentPosted: false,
+        scannedAt: now,
+      }));
       return {
         projectKey: payload.projectKey || 'PLAT',
         scannedAt: now,
-        scannedCount: q.items.length,
-        regressedCount: q.items.filter((i) => i.verdict === 'blocked').length,
+        scannedCount: results.length,
+        regressedCount: results.filter((r) => r.regressed).length,
         changedCount: 0,
-        results: q.items.map((i) => ({
-          issueKey: i.issueKey,
-          part: i.part,
-          changed: false,
-          regressed: false,
-          prevVerdict: i.verdict,
-          nextVerdict: i.verdict,
-          nextBlockers: i.blockerCount,
-          commentPosted: false,
-          scannedAt: now,
-        })),
+        results,
       };
     }
 

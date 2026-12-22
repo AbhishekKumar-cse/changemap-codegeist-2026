@@ -625,19 +625,7 @@ export default function App() {
             setState(res);
             setForm(toFormState(res.cutover));
             setEditing(!res.cutover);
-            if (res.lots?.[0]) {
-              setSimLotId(res.lots[0].lot);
-              setEventForm((ef) => ({
-                ...ef,
-                lot: res.lots[0].lot,
-                revision: res.lots[0].revision,
-                site: res.lots[0].site,
-                version: String((res.lots[0].version ?? 0) + 1),
-              }));
-            }
-            if (res.cutover?.change?.sites?.[0]) {
-              setWaveForm((w) => ({ ...w, site: res.cutover.change.sites[0] }));
-            }
+            syncFormsForCutover(res);
           } else {
             setViewMode('queue');
           }
@@ -650,7 +638,7 @@ export default function App() {
           setState(res);
           setForm(toFormState(res.cutover));
           setEditing(!res.cutover);
-          if (res.lots?.[0]?.lot) setSimLotId(res.lots[0].lot);
+          syncFormsForCutover(res);
         }
       } catch (reason) {
         if (active) setError(reason.message ?? 'Unable to initialize ChangeMap');
@@ -703,6 +691,45 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(''), 4000);
   }
 
+  function syncFormsForCutover(res) {
+    setStreamEvents([]);
+    const firstLot = res?.lots?.[0];
+    if (firstLot) {
+      setSimLotId(firstLot.lot);
+      setEventForm((ef) => ({
+        ...ef,
+        lot: firstLot.lot,
+        revision: firstLot.revision,
+        site: firstLot.site,
+        quantity: String(firstLot.quantity ?? 0),
+        disposition: firstLot.disposition || 'consumed',
+        unitCost: String(firstLot.unitCost ?? 48),
+        dailyBurnRate: String(firstLot.dailyBurnRate ?? 1.5),
+        version: String((firstLot.version ?? 0) + 1),
+      }));
+    } else {
+      setSimLotId('');
+      setEventForm({
+        lot: 'LOT-NEW',
+        revision: res?.cutover?.change?.toRevision || 'A',
+        site: res?.cutover?.change?.sites?.[0] || 'Plant-1',
+        quantity: '0',
+        disposition: 'consumed',
+        unitCost: '48',
+        dailyBurnRate: '1.5',
+        version: '1',
+      });
+    }
+    const firstSite = res?.cutover?.change?.sites?.[0] || 'Plant-1';
+    const existingWave = (res?.cutover?.waves ?? []).find((w) => w.site === firstSite);
+    setWaveForm({
+      site: firstSite,
+      status: existingWave?.status || 'held',
+      targetDate: existingWave?.targetDate || '',
+      note: existingWave?.note || '',
+    });
+  }
+
   async function openWorkspace(issueKey, initialTab = 'overview') {
     const clean = issueKey.trim().toUpperCase();
     if (!clean) return;
@@ -717,19 +744,7 @@ export default function App() {
       setState(res);
       setForm(toFormState(res.cutover));
       setEditing(!res.cutover);
-      if (res.lots?.[0]) {
-        setSimLotId(res.lots[0].lot);
-        setEventForm((ef) => ({
-          ...ef,
-          lot: res.lots[0].lot,
-          revision: res.lots[0].revision,
-          site: res.lots[0].site,
-          version: String((res.lots[0].version ?? 0) + 1),
-        }));
-      }
-      if (res.cutover?.change?.sites?.[0]) {
-        setWaveForm((w) => ({ ...w, site: res.cutover.change.sites[0] }));
-      }
+      syncFormsForCutover(res);
       setViewMode('workspace');
       setTab(initialTab);
     } catch (reason) {
@@ -930,8 +945,14 @@ export default function App() {
     event.preventDefault();
     setBusy(true);
     setError('');
+    const existingWave = (cutover?.waves ?? []).find((w) => w.site === waveForm.site.trim());
+    const preservedNote = waveForm.note.trim() ? waveForm.note : (existingWave?.note || '');
     try {
-      const next = await invokeBridge('saveWave', { issueKey: selectedIssueKey, ...waveForm });
+      const next = await invokeBridge('saveWave', {
+        issueKey: selectedIssueKey,
+        ...waveForm,
+        note: preservedNote,
+      });
       setState(next);
       flashToast(`Updated rollout wave for ${waveForm.site} (${waveForm.status})`);
     } catch (reason) {
