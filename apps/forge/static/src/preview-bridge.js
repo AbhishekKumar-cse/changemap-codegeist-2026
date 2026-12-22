@@ -139,7 +139,7 @@ function evalPreview(cutover, lots, linkedIssues, documents, signoffs) {
 }
 
 export function isLocalPreview() {
-  return Boolean(import.meta.env.DEV && window.parent === window);
+  return Boolean(window.parent === window);
 }
 
 export async function getForgeContext() {
@@ -195,6 +195,23 @@ export async function invokeBridge(fn, payload = {}) {
     }
 
     if (fn === 'getConnectionsHealth') {
+      try {
+        const res = await fetch('/ready');
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.status === 'ready') {
+            return {
+              siteUrl: window.location.origin,
+              remoteInventory: {
+                ok: true,
+                message: `Render Live (Postgres: ${Boolean(data.postgres)}, Redis: ${Boolean(data.redis)})`,
+              },
+            };
+          }
+        }
+      } catch {
+        // Fallback when running via Vite dev server without backend proxy
+      }
       return { siteUrl: 'https://one-atlas-eati.atlassian.net', remoteInventory: { ok: true, message: 'Local Preview Mode' } };
     }
 
